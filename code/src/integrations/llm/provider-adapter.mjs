@@ -1,0 +1,239 @@
+import { languageName } from "../../i18n/i18n.mjs";
+import { validateFormula } from "../../analysis/formula-engine.mjs";
+
+const CHAT_PROVIDERS = new Set(["deepseek", "groq", "mistral", "xai", "openrouter", "evren", "custom"]);
+
+export const AI_PROVIDERS = Object.freeze([
+  { id:"openai", name:"OpenAI", baseUrl:"https://api.openai.com/v1", chatPath:"/responses", modelsPath:"/models", defaultModel:"gpt-4.1-mini", auth:"bearer", format:"responses", webSearch:true },
+  { id:"gemini", name:"Google Gemini", baseUrl:"https://generativelanguage.googleapis.com", chatPath:"", modelsPath:"/v1beta/models", defaultModel:"gemini-2.5-flash", auth:"google", format:"gemini" },
+  { id:"anthropic", name:"Anthropic Claude", baseUrl:"https://api.anthropic.com", chatPath:"/v1/messages", modelsPath:"/v1/models", defaultModel:"claude-sonnet-4-5", auth:"anthropic", format:"anthropic" },
+  { id:"deepseek", name:"DeepSeek", baseUrl:"https://api.deepseek.com", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"deepseek-chat", auth:"bearer", format:"chat" },
+  { id:"cohere", name:"Cohere", baseUrl:"https://api.cohere.com", chatPath:"/v2/chat", modelsPath:"/v1/models?endpoint=chat", defaultModel:"command-a-03-2025", auth:"bearer", format:"cohere" },
+  { id:"groq", name:"Groq", baseUrl:"https://api.groq.com/openai/v1", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"llama-3.3-70b-versatile", auth:"bearer", format:"chat" },
+  { id:"mistral", name:"Mistral AI", baseUrl:"https://api.mistral.ai/v1", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"mistral-small-latest", auth:"bearer", format:"chat" },
+  { id:"xai", name:"xAI", baseUrl:"https://api.x.ai/v1", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"grok-3-mini", auth:"bearer", format:"chat" },
+  { id:"openrouter", name:"OpenRouter", baseUrl:"https://openrouter.ai/api/v1", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"openai/gpt-4.1-mini", auth:"bearer", format:"chat" },
+  { id:"evren", name:"EVREN (SSB)", baseUrl:"https://evren-llmapi.ssyz.org.tr/v1", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"deepseek-v4.1-flash", auth:"bearer", format:"chat", editableBaseUrl:true },
+  { id:"custom", name:"Özel OpenAI uyumlu API", baseUrl:"", chatPath:"/chat/completions", modelsPath:"/models", defaultModel:"", auth:"bearer", format:"chat", editableBaseUrl:true }
+]);
+
+const providerById = id => AI_PROVIDERS.find(provider => provider.id === id);
+
+export function providerBaseUrl(providerId, baseUrl = "") {
+  const provider = providerById(providerId);
+  if (!provider) throw new Error("Desteklenmeyen LLM sağlayıcısı.");
+  const value = provider.editableBaseUrl ? (baseUrl || provider.baseUrl) : provider.baseUrl;
+  if (!value) throw new Error("API Base URL gerekli.");
+  let url;
+  try { url = new URL(value); } catch { throw new Error("API Base URL geçersiz."); }
+  const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !localHttp) throw new Error("API adresi HTTPS olmalı. HTTP yalnızca bu cihazdaki localhost için kullanılabilir.");
+  if (url.username || url.password) throw new Error("API Base URL içine kullanıcı adı veya parola yazmayın.");
+  if (url.search) throw new Error("Base URL içine API anahtarı veya query parametresi yazmayın; anahtar ayrı saklanır.");
+  if (url.hash) throw new Error("API Base URL içinde # parçası kullanılamaz.");
+  url.pathname = url.pathname.replace(/\/+$/, "");
+  return url;
+}
+
+function providerUrl(provider, baseUrl, route) {
+  const base = providerBaseUrl(provider.id, baseUrl);
+  const [path, query = ""] = route.split("?", 2);
+  const prefix=base.pathname.replace(/\/+$/, "");
+  base.pathname = `${prefix}${path.startsWith("/") ? path : `/${path}`}` || "/";
+  if (query) base.search = query;
+  return base;
+}
+
+export function providerOrigin(providerId, baseUrl = "") {
+  return `${providerBaseUrl(providerId, baseUrl).origin}/*`;
+}
+
+function requestHeaders(provider, apiKey) {
+  if (!apiKey?.trim()) throw new Error("API anahtarı gerekli.");
+  const headers = { "Content-Type":"application/json" };
+  if (provider.auth === "google") headers["x-goog-api-key"] = apiKey.trim();
+  else if (provider.auth === "anthropic") {
+    headers["x-api-key"] = apiKey.trim();
+    headers["anthropic-version"] = "2023-06-01";
+    headers["anthropic-dangerous-direct-browser-access"] = "true";
+  } else headers.Authorization = `Bearer ${apiKey.trim()}`;
+  if (provider.id === "openrouter") headers["X-Title"] = "VeriPusula BI";
+  return headers;
+}
+
+export function buildModelListRequest({ provider:providerId, apiKey = "", baseUrl = "" }) {
+  const provider = providerById(providerId);
+  if (!provider) throw new Error("Desteklenmeyen LLM sağlayıcısı.");
+  const url = providerUrl(provider, baseUrl, provider.modelsPath);
+  return { url:url.href, init:{ method:"GET", headers:requestHeaders(provider, apiKey), redirect:"error", credentials:"omit", referrerPolicy:"no-referrer" } };
+}
+
+export function extractModelIds(providerId, response) {
+  const provider = providerById(providerId);
+  if (!provider) throw new Error("Desteklenmeyen LLM sağlayıcısı.");
+  let models = Array.isArray(response?.data) ? response.data : Array.isArray(response?.models) ? response.models : [];
+  if (providerId === "gemini") models = models.filter(model => !Array.isArray(model.supportedGenerationMethods) || model.supportedGenerationMethods.includes("generateContent"));
+  if (providerId === "cohere") models = models.filter(model => !model.is_deprecated && (!Array.isArray(model.endpoints) || model.endpoints.includes("chat")));
+  const ids = models.map(model => typeof model === "string" ? model : model?.id ?? model?.name ?? model?.model ?? model?.slug)
+    .filter(value => typeof value === "string" && value.trim())
+    .map(value => value.replace(/^models\//, "").trim());
+  return [...new Set(ids)];
+}
+
+function cleanMessages(messages) {
+  if (!Array.isArray(messages)) return [];
+  return messages.slice(-12).filter(message => !message.error && ["user", "assistant"].includes(message.role) && typeof message.content === "string")
+    .map(message => ({ role:message.role, content:message.content.slice(0, 6000) }));
+}
+
+function getSystemPrompt(systemPrompt, context, language) {
+  const safeContext = typeof context === "string" ? context.slice(0, 12000) : "";
+  const outputLanguage=languageName(language);
+  return [
+    systemPrompt || "You are a business intelligence assistant in VeriPusula BI.",
+    `Always answer in ${outputLanguage}, including explanations and chart titles.`,
+    "Sayıları kendin hesaplama ve tahmin etme. Toplam, kâr/zarar, marj ve dönem karşılaştırması sonuçları için uygulamanın sabit formüllerini kullandır; eksik alan varsa kullanıcıdan sütun adını sor.",
+    "Kullanıcıya kısa ve anlaşılır yanıt ver. Uygulama ham satırları otomatik eklemez; aşağıdaki bağlam yalnızca sütun profilleri ve yerel hesaplanmış özetlerden oluşur.",
+    safeContext ? `YEREL ÖZET BAĞLAMI:\n${safeContext}` : ""
+  ].filter(Boolean).join("\n\n");
+}
+
+export function buildAiRequest({ provider:providerId, apiKey = "", model = "", baseUrl = "", messages = [], context = "", systemPrompt = "", webSearch = false, language = "tr" }) {
+  const provider = providerById(providerId);
+  if (!provider) throw new Error("Desteklenmeyen LLM sağlayıcısı.");
+  if (!model.trim()) throw new Error("Model adı gerekli.");
+  const conversation = cleanMessages(messages);
+  if (!conversation.length || conversation.at(-1).role !== "user") throw new Error("Gönderilecek kullanıcı mesajı bulunamadı.");
+  const url = provider.format === "gemini"
+    ? providerUrl(provider, baseUrl, `/v1beta/models/${encodeURIComponent(model.trim())}:generateContent`)
+    : providerUrl(provider, baseUrl, provider.chatPath);
+  const headers = requestHeaders(provider, apiKey);
+  const instructions = getSystemPrompt(systemPrompt, context, language);
+  let body;
+
+  if (provider.format === "responses") {
+    body = {
+      model:model.trim(), instructions,
+      input:conversation.map(message => `${message.role === "assistant" ? "Asistan" : "Kullanıcı"}: ${message.content}`).join("\n\n"),
+      store:false
+    };
+    if (webSearch) body.tools = [{ type:"web_search" }];
+  } else if (provider.format === "gemini") {
+    body = {
+      systemInstruction:{ parts:[{ text:instructions }] },
+      contents:conversation.map(message => ({ role:message.role === "assistant" ? "model" : "user", parts:[{ text:message.content }] })),
+      generationConfig:{ maxOutputTokens:900 }
+    };
+  } else if (provider.format === "anthropic") {
+    body = { model:model.trim(), max_tokens:900, system:instructions, messages:conversation };
+  } else if (provider.format === "cohere") {
+    body = { model:model.trim(), max_tokens:900, messages:[{ role:"system", content:instructions }, ...conversation] };
+  } else if (CHAT_PROVIDERS.has(provider.id)) {
+    body = { model:model.trim(), max_tokens:900, messages:[{ role:"system", content:instructions }, ...conversation] };
+  } else {
+    throw new Error("Bu sağlayıcının istek biçimi henüz desteklenmiyor.");
+  }
+  return { url:url.href, init:{ method:"POST", headers, body:JSON.stringify(body), redirect:"error", credentials:"omit", referrerPolicy:"no-referrer" } };
+}
+
+export function extractAiText(providerId, response) {
+  let pieces = [], citations = [];
+  if (providerId === "openai") {
+    const content = (response?.output ?? []).flatMap(item => item.content ?? []);
+    pieces = content.filter(item => ["output_text", "text"].includes(item.type) && typeof item.text === "string").map(item => item.text);
+    citations = content.flatMap(item => item.annotations ?? []).filter(item => item.type === "url_citation" && typeof item.url === "string" && typeof item.title === "string")
+      .filter(item => { try { return new URL(item.url).protocol === "https:"; } catch { return false; } });
+  } else if (providerId === "gemini") pieces = (response?.candidates ?? []).flatMap(candidate => candidate.content?.parts ?? []).filter(part => typeof part.text === "string").map(part => part.text);
+  else if (providerId === "anthropic") pieces = (response?.content ?? []).filter(item => item.type === "text" && typeof item.text === "string").map(item => item.text);
+  else if (providerId === "cohere") pieces = (response?.message?.content ?? []).filter(item => typeof item.text === "string").map(item => item.text);
+  else pieces = (response?.choices ?? []).map(choice => choice.message?.content).filter(value => typeof value === "string");
+  const result = pieces.join("\n").trim();
+  if (result) {
+    const sources = [...new Map(citations.map(item => [item.url, item])).values()];
+    return sources.length ? `${result}\n\nKaynaklar:\n${sources.map(item => `• ${item.title} — ${item.url}`).join("\n")}` : result;
+  }
+  const message = response?.error?.message ?? response?.message;
+  throw new Error(typeof message === "string" ? message : "LLM sağlayıcısından yanıt metni alınamadı.");
+}
+
+export function aiErrorMessage(response, body) {
+  if (body?.error?.message) return String(body.error.message).slice(0, 800);
+  if (typeof body?.message === "string") return body.message.slice(0, 800);
+  return `LLM isteği başarısız oldu (HTTP ${response.status}). API anahtarını, model adını ve sağlayıcı kotasını kontrol edin.`;
+}
+
+export function parseChartSuggestion(text, { headers = [], numericFields = [] } = {}) {
+  const source = String(text ?? "");
+  const start = source.indexOf("{"), end = source.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("AI yanıtında grafik şeması JSON olarak bulunamadı.");
+  let value;
+  try { value = JSON.parse(source.slice(start, end + 1)); }
+  catch { throw new Error("AI grafik önerisinin JSON biçimi okunamadı."); }
+  const allowedTypes = ["bar", "line", "area", "pie", "donut", "scatter", "candlestick", "table"];
+  const title = typeof value.title === "string" ? value.title.trim().slice(0, 80) : "";
+  const type = String(value.type ?? "");
+  const dimension = String(value.dimension ?? "");
+  const measure = String(value.measure ?? "");
+  if (!title) throw new Error("AI önerisinde grafik başlığı yok.");
+  if (!allowedTypes.includes(type)) throw new Error("AI önerisindeki grafik türü desteklenmiyor.");
+  if (!headers.includes(dimension)) throw new Error("AI önerisindeki gruplama sütunu veri kümesinde yok.");
+  const chart = { title, type, dimension, measure, aggregate:null, openField:"", highField:"", lowField:"", closeField:"" };
+  if (type === "scatter") {
+    if (!numericFields.includes(dimension) || !numericFields.includes(measure)) throw new Error("Dağılım grafiğinde X ve Y sütunları sayısal olmalı.");
+    return chart;
+  }
+  if (type === "candlestick") {
+    const fields = ["openField", "highField", "lowField", "closeField"].map(key => String(value[key] ?? ""));
+    if (fields.some(field => !numericFields.includes(field)) || new Set(fields).size !== fields.length) throw new Error("Mum grafiğinde farklı ve sayısal OHLC sütunları seçilmeli.");
+    [chart.openField, chart.highField, chart.lowField, chart.closeField] = fields;
+    chart.measure = "";
+    return chart;
+  }
+  const aggregate = String(value.aggregate ?? "");
+  if (!["sum", "average", "count"].includes(aggregate)) throw new Error("AI önerisindeki hesaplama toplam, ortalama veya kayıt sayısı olmalı.");
+  if (aggregate !== "count" && !numericFields.includes(measure)) throw new Error("Grafik ölçü sütunu sayısal sütunlardan biri olmalı.");
+  chart.aggregate = aggregate;
+  if (aggregate === "count") chart.measure = "";
+  return chart;
+}
+
+export function parseFlexibleChartSuggestion(text,{headers=[],numericFields=[]}={}){
+  let value;const source=String(text??""),start=source.indexOf("{"),end=source.lastIndexOf("}");
+  if(start<0||end<start)throw new Error("AI yanıtında grafik şeması JSON olarak bulunamadı.");
+  try{value=JSON.parse(source.slice(start,end+1));}catch{throw new Error("AI grafik önerisinin JSON biçimi okunamadı.");}
+  const title=typeof value.title==="string"?value.title.trim().slice(0,80):"";
+  const type=String(value.type??"");
+  const allowedTypes=["bar","line","area","pie","donut","scatter","candlestick","table"];
+  if(!title)throw new Error("AI önerisinde grafik başlığı yok.");
+  if(!allowedTypes.includes(type))throw new Error("AI önerisindeki grafik türü desteklenmiyor.");
+  const dimensionFields=Array.isArray(value.dimensionFields)?value.dimensionFields.map(String):[String(value.dimension??"")];
+  if(!dimensionFields.length||dimensionFields.length>4||new Set(dimensionFields).size!==dimensionFields.length||dimensionFields.some(field=>!headers.includes(field)))throw new Error("AI önerisindeki gruplama sütunları veri kümesinde yok veya geçersiz.");
+  const dimension=dimensionFields[0],seriesBy=String(value.seriesBy??"");
+  if(seriesBy&&(!headers.includes(seriesBy)||dimensionFields.includes(seriesBy)))throw new Error("AI önerisindeki renk/seri sütunu veri kümesinde yok veya gruplamayla çakışıyor.");
+  if(type==="scatter"&&(!numericFields.includes(dimension)||!numericFields.includes(String(value.measure??""))))throw new Error("Dağılım grafiğinde X ve Y sütunları sayısal olmalı.");
+  if(type==="candlestick"){
+    const fields=["openField","highField","lowField","closeField"].map(key=>String(value[key]??""));
+    if(dimensionFields.length!==1||fields.some(field=>!numericFields.includes(field))||new Set(fields).size!==4)throw new Error("Mum grafiğinde farklı ve sayısal OHLC sütunları seçilmeli.");
+    return {title,type,dimension,dimensionFields,seriesBy:"",measure:"",aggregate:null,series:[],openField:fields[0],highField:fields[1],lowField:fields[2],closeField:fields[3]};
+  }
+  const allowedFormulas=["sum","average","count","profit","loss","margin","growth","custom"];
+  const proposed=Array.isArray(value.series)&&value.series.length?value.series:[{
+    id:"value",label:value.measure??value.formula??value.aggregate??"Sonuç",measure:value.measure,
+    formula:value.formula??value.aggregate??"sum",aggregate:value.aggregate,
+    revenueField:value.revenueField,costField:value.costField,expression:value.expression
+  }];
+  if(proposed.length>8)throw new Error("Bir grafikte en fazla 8 hesap serisi seçilebilir.");
+  const series=proposed.map((entry,index)=>{
+    const formula=String(entry.formula??entry.aggregate??"sum"),measure=String(entry.measure??"");
+    if(!allowedFormulas.includes(formula))throw new Error("AI önerisindeki hesaplama formülü desteklenmiyor.");
+    if(["sum","average","growth"].includes(formula)&&!numericFields.includes(measure))throw new Error("AI önerisinde hesaplanacak alan sayısal sütunlardan biri olmalı.");
+    const revenueField=String(entry.revenueField??""),costField=String(entry.costField??"");
+    if(["profit","loss","margin"].includes(formula)&&(!numericFields.includes(revenueField)||!numericFields.includes(costField)))throw new Error("Kâr/zarar için gelir ve maliyet sayısal sütunları gerekli.");
+    const expression=String(entry.expression??"");
+    if(formula==="custom")validateFormula(expression,headers);
+    return {id:String(entry.id??("metric-"+index)).slice(0,40),label:String(entry.label??measure??formula).trim().slice(0,60),measure,formula,aggregate:formula,revenueField,costField,expression};
+  });
+  if(series.some((entry,index)=>series.findIndex(other=>other.id===entry.id)!==index))throw new Error("Grafik serilerinin kimlikleri benzersiz olmalı.");
+  const sort=value.sort==="label"?"label":value.sort==="chronological"||seriesBy||series.some(item=>item.formula==="growth")?"chronological":undefined;
+  return {title,type,dimension,dimensionFields,seriesBy,sort,measure:series[0]?.measure??"",aggregate:series[0]?.formula??"sum",series,openField:"",highField:"",lowField:"",closeField:""};
+}

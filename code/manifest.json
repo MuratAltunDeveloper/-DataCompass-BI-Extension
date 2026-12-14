@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "VeriPusula BI (Prototip)",
+  "version": "0.2.0",
+  "description": "Yerel veri analizi, grafikler ve isteğe bağlı LLM destekli BI yardımcısı.",
+  "permissions": ["sidePanel", "storage"],
+  "optional_host_permissions": [
+    "https://api.openai.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.anthropic.com/*",
+    "https://api.deepseek.com/*",
+    "https://api.cohere.com/*",
+    "https://api.groq.com/*",
+    "https://api.mistral.ai/*",
+    "https://api.x.ai/*",
+    "https://openrouter.ai/*",
+    "https://evren-llmapi.ssyz.org.tr/*",
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": { "service_worker": "src/backend/service-worker.js", "type": "module" },
+  "action": { "default_title": "VeriPusula BI panelini aç" },
+  "side_panel": { "default_path": "sidepanel.html" }
+}

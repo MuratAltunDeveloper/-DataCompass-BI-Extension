@@ -1,0 +1,25 @@
+# Project notes and sample/customer data must stay private
+knowledge/
+**/knowledge/
+
+# Credentials, signing material, and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crx
+secrets/
+
+# Local browser, test, and generated artifacts
+.playwright-mcp/
+**/.playwright-mcp/
+coverage/
+dist/
+build/
+node_modules/
+*.log
+Thumbs.db
+Desktop.ini
