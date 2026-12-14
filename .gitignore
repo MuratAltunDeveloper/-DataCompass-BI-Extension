@@ -16,6 +16,9 @@ secrets/
 # Local browser, test, and generated artifacts
 .playwright-mcp/
 **/.playwright-mcp/
+.cursor/
+.qodo/
+.remember/
 coverage/
 dist/
 build/
