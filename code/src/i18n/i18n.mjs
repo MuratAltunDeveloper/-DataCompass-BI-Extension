@@ -129,7 +129,7 @@ status.competitorComplete`.split("\n");
 
 // Each locale follows KEYS order. This keeps the shipped language bundle small and offline.
 const LINES=Object.freeze({
-  tr:`VeriPusula BI
+  tr:`DataCompass BI
 Dil
 Genel Bakış
 Veri
@@ -244,7 +244,7 @@ Yerel hata kayıtları silindi.
 Rakip araştırması için OpenAI sağlayıcısını seçin.
 Herkese açık web kaynakları aranıyor…
 Araştırma tamamlandı. Kaynak bağlantılarını yanıtta inceleyin.`,
-  en:`VeriPusula BI
+  en:`DataCompass BI
 Language
 Overview
 Data
@@ -359,7 +359,7 @@ Local error log cleared.
 Select OpenAI to research competitors.
 Searching public web sources…
 Research complete. Review the source links in the answer.`,
-  es:`VeriPusula BI
+  es:`DataCompass BI
 Idioma
 Resumen
 Datos
@@ -474,7 +474,7 @@ Registro local de errores borrado.
 Selecciona OpenAI para investigar competidores.
 Buscando fuentes web públicas…
 Investigación terminada. Revisa los enlaces de fuentes en la respuesta.`,
-  fr:`VeriPusula BI
+  fr:`DataCompass BI
 Langue
 Vue d’ensemble
 Données
@@ -589,7 +589,7 @@ Journal local effacé.
 Sélectionnez OpenAI pour analyser les concurrents.
 Recherche de sources Web publiques…
 Recherche terminée. Consultez les liens des sources dans la réponse.`,
-  de:`VeriPusula BI
+  de:`DataCompass BI
 Sprache
 Übersicht
 Daten
@@ -704,7 +704,7 @@ Lokales Fehlerprotokoll gelöscht.
 Wählen Sie OpenAI für die Wettbewerbsrecherche.
 Öffentliche Webquellen werden durchsucht…
 Recherche abgeschlossen. Prüfen Sie die Quellenlinks in der Antwort.`,
-  pt:`VeriPusula BI
+  pt:`DataCompass BI
 Idioma
 Visão geral
 Dados
@@ -819,7 +819,7 @@ Registro local de erros limpo.
 Selecione OpenAI para pesquisar concorrentes.
 Pesquisando fontes públicas na web…
 Pesquisa concluída. Confira os links das fontes na resposta.`,
-  ru:`VeriPusula BI
+  ru:`DataCompass BI
 Язык
 Обзор
 Данные
@@ -934,7 +934,7 @@ LLM-АССИСТЕНТ
 Для анализа конкурентов выберите OpenAI.
 Поиск открытых источников в интернете…
 Анализ завершён. Проверьте ссылки на источники в ответе.`,
-  zh:`VeriPusula BI
+  zh:`DataCompass BI
 语言
 概览
 数据
@@ -1049,7 +1049,7 @@ API 密钥
 请选择 OpenAI 来分析竞争对手。
 正在搜索公开网页来源…
 研究完成。请查看回答中的来源链接。`,
-  ja:`VeriPusula BI
+  ja:`DataCompass BI
 言語
 概要
 データ
@@ -1164,7 +1164,7 @@ AI にグラフを依頼
 競合調査には OpenAI を選択してください。
 公開ウェブ情報を検索中…
 調査が完了しました。回答の出典リンクを確認してください。`,
-  ar:`VeriPusula BI
+  ar:`DataCompass BI
 اللغة
 نظرة عامة
 البيانات

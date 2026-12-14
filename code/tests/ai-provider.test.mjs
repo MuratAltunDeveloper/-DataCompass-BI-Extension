@@ -88,6 +88,25 @@ test("provider responses normalize text and return useful errors", () => {
   assert.throws(() => extractAiText("gemini", {candidates:[]}), /yanıt metni/);
 });
 
+test("response extraction accepts text blocks and distinguishes empty, reasoning-only, and refusal replies",()=>{
+  assert.equal(extractAiText("deepseek",{choices:[{message:{content:[{type:"text",text:"Bir "},{type:"text",text:"yanıt"}],reasoning_content:"gizli"}}]}),"Bir\nyanıt");
+  assert.equal(extractAiText("openai",{output_text:"Responses text"}),"Responses text");
+  assert.equal(extractAiText("anthropic",{content:[{type:"thinking",thinking:"özel"},{type:"text",text:"Claude yanıtı"}]}),"Claude yanıtı");
+  assert.equal(extractAiText("gemini",{candidates:[{content:{parts:[{text:"özel",thought:true},{text:"Gemini yanıtı"}]}}]}),"Gemini yanıtı");
+  assert.throws(()=>extractAiText("openai",{choices:[{message:{reasoning:"thinking"}}]}),error=>error.code==="LLM_REASONING_ONLY");
+  assert.throws(()=>extractAiText("openai",{choices:[{message:{refusal:"blocked"}}]}),error=>error.code==="LLM_REFUSAL");
+  assert.throws(()=>extractAiText("openai",{choices:[{message:{content:""}}]}),error=>error.code==="LLM_EMPTY_TEXT");
+});
+
+test("chart JSON mode requests provider JSON outputs",()=>{
+  const openai=buildAiRequest({provider:"openai",apiKey:"k",model:"gpt-test",jsonMode:true,messages:[{role:"user",content:"chart"}]});
+  assert.deepEqual(JSON.parse(openai.init.body).text,{format:{type:"json_object"}});
+  const gemini=buildAiRequest({provider:"gemini",apiKey:"k",model:"gemini-test",jsonMode:true,messages:[{role:"user",content:"chart"}]});
+  assert.equal(JSON.parse(gemini.init.body).generationConfig.responseMimeType,"application/json");
+  const custom=buildAiRequest({provider:"custom",apiKey:"k",model:"m",baseUrl:"https://example.test/v1",jsonMode:true,messages:[{role:"user",content:"chart"}]});
+  assert.deepEqual(JSON.parse(custom.init.body).response_format,{type:"json_object"});
+});
+
 test("failed chat bubbles are not sent back as assistant conversation history", () => {
   const request = buildAiRequest({ provider:"deepseek", apiKey:"d-key", model:"deepseek-chat", messages:[
     {role:"user",content:"İlk soru"}, {role:"assistant",content:"API hatası",error:true}, {role:"user",content:"Tekrar dene"}
@@ -128,4 +147,14 @@ test("flexible chart schemas accept multiple dimensions, color series, formulas,
   assert.equal(chart.series.length,3);
   assert.equal(chart.series[1].formula,"loss");
   assert.throws(()=>parseFlexibleChartSuggestion(JSON.stringify({title:"bad",type:"line",dimensionFields:["private"],series:[{measure:"Revenue",formula:"sum"}]}),fields),/sütun/);
+});
+
+test("flexible chart schemas validate date dimensions and top-N supplier series",()=>{
+  const fields={headers:["Year","Month","Supplier","Sales"],numericFields:["Year","Month","Sales"]};
+  const schema=JSON.stringify({title:"Monthly {supplier} sales",type:"line",dimensionFields:["Year","Month"],seriesBy:"Supplier",seriesLimit:8,dateGrain:"month",yearField:"Year",monthField:"Month",series:[{id:"sales",label:"Sales",measure:"Sales",formula:"sum"}]});
+  const parsed=parseFlexibleChartSuggestion("Suggested chart: "+schema,fields);
+  assert.equal(parsed.seriesLimit,8);
+  assert.equal(parsed.dateGrain,"month");
+  assert.throws(()=>parseFlexibleChartSuggestion(JSON.stringify({...JSON.parse(schema),seriesLimit:290}),fields),/1–8/);
+  assert.throws(()=>parseFlexibleChartSuggestion(JSON.stringify({...JSON.parse(schema),monthField:"Missing"}),fields),/tarih alanı/);
 });

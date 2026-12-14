@@ -15,11 +15,20 @@ async function checkedFetch(url, init, { fetchImpl = globalThis.fetch, timeoutMs
     const response = await fetchImpl(url, { ...init, signal: controller.signal });
     let body;
     try { body = await response.json(); } catch { body = {}; }
-    if (!response.ok) throw new Error(aiErrorMessage(response, body));
+    if (!response.ok) {
+      const error=new Error(aiErrorMessage(response, body));
+      error.status=response.status;
+      error.code=`LLM_HTTP_${response.status}`;
+      throw error;
+    }
     return body;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function isJsonModeUnsupported(error){
+  return /^LLM_HTTP_4\d\d$/.test(error?.code??"")&&/(response[_ .-]?format|json[_ .-]?object|responsemime|text\.format|unsupported|unknown parameter|not supported)/i.test(error.message??"");
 }
 
 async function assertProviderPermission(provider, baseUrl, permissionApi) {
@@ -29,20 +38,33 @@ async function assertProviderPermission(provider, baseUrl, permissionApi) {
   }
 }
 
-export async function requestAiProvider(config, messages, { context = "", systemPrompt = "", webSearch = false } = {}, dependencies = {}) {
+export async function requestAiProvider(config, messages, { context = "", systemPrompt = "", webSearch = false, jsonMode = false } = {}, dependencies = {}) {
   if (!config.apiKey) throw new Error("Önce sağlayıcı ve API anahtar ayarlarını yapın.");
   const permissionApi = dependencies.permissionApi ?? globalThis.chrome?.permissions;
   await assertProviderPermission(config.provider, config.baseUrl, permissionApi);
-  const request = buildAiRequest({ ...config, messages, context, systemPrompt, webSearch });
-  const started=Date.now(),trace={provider:config.provider,model:config.model,messageCount:messages?.length??0,contextChars:context.length,webSearch};
+  let request = buildAiRequest({ ...config, messages, context, systemPrompt, webSearch, jsonMode });
+  const started=Date.now(),trace={provider:config.provider,model:config.model,messageCount:messages?.length??0,contextChars:context.length,webSearch,jsonMode};
   logDeveloperEvent("llm.request.start",trace);
+  let requestBody={};
+  try{requestBody=JSON.parse(request.init.body);}catch{}
+  logDeveloperEvent("llm.request.payload",{provider:config.provider,model:config.model,url:request.url,method:request.init.method,headers:request.init.headers,body:requestBody});
   try{
-    const body = await checkedFetch(request.url, request.init, dependencies);
+    let body;
+    try{body=await checkedFetch(request.url,request.init,dependencies);}
+    catch(error){
+      if(!jsonMode||!isJsonModeUnsupported(error))throw error;
+      logDeveloperEvent("llm.request.json-mode-fallback",{provider:config.provider,model:config.model,status:error.status});
+      request=buildAiRequest({...config,messages,context,systemPrompt,webSearch,jsonMode:false});
+      try{requestBody=JSON.parse(request.init.body);}catch{requestBody={};}
+      logDeveloperEvent("llm.request.payload.retry",{provider:config.provider,model:config.model,url:request.url,method:request.init.method,headers:request.init.headers,body:requestBody});
+      body=await checkedFetch(request.url,request.init,dependencies);
+    }
+    logDeveloperEvent("llm.response.payload",{provider:config.provider,model:config.model,response:body});
     const text=extractAiText(config.provider, body);
-    logDeveloperEvent("llm.request.complete",{...trace,elapsedMs:Date.now()-started,responseChars:text.length});
+    logDeveloperEvent("llm.request.complete",{...trace,elapsedMs:Date.now()-started,responseChars:text.length,jsonMode});
     return text;
   }catch(error){
-    void logError("llm.request",error,trace);
+    void logError("llm.request",error,{...trace,errorCode:error?.code??"LLM_REQUEST_FAILED",elapsedMs:Date.now()-started,jsonMode});
     throw error;
   }
 }

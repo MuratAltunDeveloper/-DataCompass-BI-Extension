@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
-import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parseDelimited, parseXlsxWorkbook, profileDataset } from "../src/analysis/analysis-engine.mjs";
+import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parseDelimited, parsePptxWorkbook, parseXlsxWorkbook, profileDataset } from "../src/analysis/analysis-engine.mjs";
 
 function makeZip(entries) {
   const localParts=[],centralParts=[];let offset=0;
@@ -87,6 +87,14 @@ test("series colors use a stable numeric category order and reject more than eig
   const tied={headers:["category","month","sales"],rows:[{category:"1",month:"Jan",sales:"1"},{category:"01",month:"Jan",sales:"1"}]};
   const tiedValues=aggregateChart(tied,{dimension:"month",dimensionFields:["month"],seriesBy:"category",measure:"sales",aggregate:"sum"});
   assert.deepEqual(tiedValues[0].series.map(item=>item.label),["sales · 01","sales · 1"]);
+});
+
+test("high-cardinality supplier charts can show the top eight local sales series",()=>{
+  const dataset={headers:["Month","Supplier","Sales"],rows:Array.from({length:10},(_,index)=>({Month:"1",Supplier:"S"+(index+1),Sales:(10-index)*100}))};
+  const values=aggregateChart(dataset,{type:"line",dimension:"Month",dimensionFields:["Month"],seriesBy:"Supplier",seriesLimit:8,series:[{id:"sales",label:"Sales",measure:"Sales",formula:"sum"}]});
+  assert.equal(values[0].series.length,8);
+  assert.equal(values[0].series[0].id,"sales:S1");
+  assert.equal(values[0].series.some(item=>item.id==="sales:S9"),false);
 });
 
 test("multi-series calculations support customer loss, growth and safe custom formulas",()=>{
@@ -183,6 +191,23 @@ test("XLSX reader converts cells with Excel date formatting to ISO dates", async
   ]);
   const result=await parseXlsxWorkbook(workbook);
   assert.deepEqual(result.sheets.Calendar.rows,[{Date:"2025-01-05",Revenue:25}]);
+});
+
+test("PowerPoint parser extracts slide tables and falls back to slide text",async()=>{
+  const tableWorkbook=makeZip([
+    ["ppt/presentation.xml",'<p:presentation xmlns:r="r"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'],
+    ["ppt/_rels/presentation.xml.rels",'<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>'],
+    ["ppt/slides/slide1.xml",'<p:sld><a:tbl><a:tr><a:tc><a:p><a:r><a:t>Supplier</a:t></a:r></a:p></a:tc><a:tc><a:p><a:r><a:t>Sales</a:t></a:r></a:p></a:tc></a:tr><a:tr><a:tc><a:p><a:r><a:t>North</a:t></a:r></a:p></a:tc><a:tc><a:p><a:r><a:t>42</a:t></a:r></a:p></a:tc></a:tr></a:tbl></p:sld>']
+  ]);
+  const table=await parsePptxWorkbook(tableWorkbook);
+  assert.deepEqual(table.headers,["Slide","Supplier","Sales"]);
+  assert.deepEqual(table.rows,[{Slide:1,Supplier:"North",Sales:"42"}]);
+  const textWorkbook=makeZip([
+    ["ppt/presentation.xml",'<p:presentation xmlns:r="r"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'],
+    ["ppt/_rels/presentation.xml.rels",'<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>'],
+    ["ppt/slides/slide1.xml",'<p:sld><a:p><a:r><a:t>Quarterly sales</a:t></a:r></a:p></p:sld>']
+  ]);
+  assert.deepEqual(await parsePptxWorkbook(textWorkbook),{headers:["Slide","Text"],rows:[{Slide:1,Text:"Quarterly sales"}]});
 });
 
 test("scatter charts preserve one numeric point per input row", () => {

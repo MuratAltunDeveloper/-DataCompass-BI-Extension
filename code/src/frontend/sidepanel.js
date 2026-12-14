@@ -1,17 +1,20 @@
-import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parseXlsxWorkbook, profileDataset } from "../analysis/analysis-engine.mjs";
+import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parsePptxWorkbook, parseXlsxWorkbook, profileDataset } from "../analysis/analysis-engine.mjs";
 import { drawChart } from "../charts/chart-renderer.mjs";
 import { chartRequirementIssue } from "../charts/chart-schema.mjs";
 import { AI_PROVIDERS, parseFlexibleChartSuggestion, providerOrigin } from "../integrations/llm/provider-adapter.mjs";
 import { requestAiProvider, requestProviderModels } from "../services/llm-service.mjs";
 import { computeAutoInsights, datasetStructureKey, detectSemanticMappings, isSemanticMappingValid } from "../analysis/insight-engine.mjs";
 import { LANGUAGES, applyTranslations, translate } from "../i18n/i18n.mjs";
-import { clearErrorLog, getErrorLog, logDeveloperEvent, logError } from "../services/logger.mjs";
+import { clearErrorLog, getLogEntries, logDeveloperEvent, logError } from "../services/logger.mjs";
+import { apiOriginPermission, fetchReadOnlyJson, normalizeApiBaseUrl, parseRowsResponse, parseTableCatalog, resolveReadEndpoint } from "../integrations/data/rest-readonly-api.mjs";
 
 const DB_NAME = "veripusula-local";
 const DB_VERSION = 1;
 const CHART_KEY = "veripusula.chartSchemas.v1";
 const AI_SETTINGS_KEY = "veripusula.ai.settings.v1";
 const AI_KEYS_KEY = "veripusula.ai.apiKeys.v1";
+const THEME_KEY = "datacompass.theme.v1";
+const REST_API_KEY = "datacompass.readOnlyApi.v1";
 const MAPPING_KEY = "veripusula.semanticMappings.v1";
 const SAVED_SCHEMA_KEY = "veripusula.autoSchemas.v1";
 const $ = selector => document.querySelector(selector);
@@ -25,6 +28,10 @@ let aiSettings = {};
 let aiKeys = {};
 let autoInsights = null;
 let locale = "tr";
+let activeChartPeriod = {};
+let remoteRefreshTimer = 0;
+let remoteRefreshBusy = false;
+let remoteConfig = null;
 const aiConversation = [];
 
 function notify(message) {
@@ -57,10 +64,60 @@ async function loadDataset() { return dbRequest("readonly", store => store.get("
 async function removeDataset() { return dbRequest("readwrite", store => store.delete("active")); }
 async function getCharts() { const result = await chrome.storage.local.get(CHART_KEY); return Array.isArray(result[CHART_KEY]) ? result[CHART_KEY] : []; }
 async function setCharts(charts) { await chrome.storage.local.set({ [CHART_KEY]: charts }); }
+function restConfigFromForm(){
+  const baseUrl=normalizeApiBaseUrl($("#api-base-url").value).href.replace(/\/$/,"");
+  return {baseUrl,tablesPath:$("#api-tables-path").value.trim(),rowsPath:$("#api-rows-path").value.trim(),token:$("#api-token").value.trim(),selectedTable:$("#api-table").value,autoRefresh:true};
+}
+async function saveRestConfig(config){remoteConfig=config;await chrome.storage.local.set({[REST_API_KEY]:config});}
+async function fetchRemoteTable(config,table){
+  const url=resolveReadEndpoint(config.baseUrl,config.rowsPath,table);
+  const body=await fetchReadOnlyJson(url,{token:config.token});
+  return parseRowsResponse(body);
+}
+function startRemoteRefresh(){
+  clearInterval(remoteRefreshTimer);
+  remoteRefreshTimer=setInterval(()=>{void refreshRemoteCopy();},10*60*1000);
+  $("#api-stop-refresh").hidden=false;
+  $("#api-status").textContent="Salt okunur kopya 10 dakikada bir yenileniyor. Panel açıkken sonraki yenileme otomatik yapılır.";
+}
+async function refreshRemoteCopy(){
+  if(remoteRefreshBusy||!remoteConfig?.autoRefresh||dataset?.source?.type!=="rest")return;
+  remoteRefreshBusy=true;
+  try{
+    const parsed=await fetchRemoteTable(remoteConfig,remoteConfig.selectedTable);
+    const next={...dataset,name:"API kopyası · "+remoteConfig.selectedTable,headers:parsed.headers,rows:parsed.rows,importedAt:new Date().toISOString(),source:{type:"rest",table:remoteConfig.selectedTable}};
+    await saveDataset(next);dataset=next;currentProfile=profileDataset(dataset);await prepareAutoInsights();updateDataUI();
+    $("#api-status").textContent="Kopya yenilendi: "+new Date().toLocaleString(locale)+". Yalnızca GET isteği yapıldı.";
+  }catch(error){$("#api-status").textContent="Otomatik yenileme başarısız: "+error.message;void logError("rest.refresh",error,{table:remoteConfig.selectedTable});}
+  finally{remoteRefreshBusy=false;}
+}
 
 function showView(id) {
   document.querySelectorAll(".view").forEach(view => view.classList.toggle("selected", view.id === id));
   document.querySelectorAll(".nav-item").forEach(item => item.classList.toggle("selected", item.dataset.view === id));
+}
+
+function applyTheme(theme){
+  const safeTheme=["light","dark","system"].includes(theme)?theme:"system";
+  document.documentElement.dataset.theme=safeTheme;
+  const isDark=safeTheme==="dark"||(safeTheme==="system"&&globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  const button=$("#theme-toggle");
+  button.textContent=isDark?"☀":"☾";
+  const label=locale==="tr"?(isDark?"Açık temaya geç":"Koyu temaya geç"):(isDark?"Switch to light theme":"Switch to dark theme");
+  button.setAttribute("aria-label",label);button.title=label;button.setAttribute("aria-pressed",String(isDark));
+}
+
+async function setupTheme(){
+  const systemTheme=globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches?"dark":"light";
+  let theme=systemTheme;
+  try{theme=(await chrome.storage.local.get(THEME_KEY))[THEME_KEY]??systemTheme;}catch{}
+  applyTheme(theme);
+  $("#theme-toggle").addEventListener("click",async()=>{
+    const current=document.documentElement.dataset.theme;
+    const isDark=current==="dark"||(current==="system"&&globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches);
+    const next=isDark?"light":"dark";applyTheme(next);
+    try{await chrome.storage.local.set({[THEME_KEY]:next});}catch(error){void logError("theme.save",error);}
+  });
 }
 
 function fillSelect(select, options, preferred = "") {
@@ -184,6 +241,8 @@ function updateChartForm(){
   $("#candle-fields").hidden=!candle;
   $("#chart-series-by").parentElement.hidden=candle||scatter;
   $("#chart-series-editor").hidden=candle||scatter;
+  const seriesBy=$("#chart-series-by").value,distinct=seriesBy&&dataset?new Set(dataset.rows.map(row=>String(row[seriesBy]??"(boş)"))).size:0;
+  $("#chart-series-limit-wrap").hidden=candle||scatter||!seriesBy||distinct<=8;
 }
 
 function renderSeriesEditor(definitions=[]){
@@ -278,13 +337,13 @@ async function renderCharts() {
     const row=document.createElement("div");row.className="saved-chart";const description=document.createElement("div");
     const title=document.createElement("b");title.textContent=schema.title;const meta=document.createElement("small");meta.textContent=`${translate("chart.type."+schema.type,locale)}${schema.aggregate?` · ${translate("formula."+schema.aggregate,locale)}`:""} · v${schema.schemaVersion}`;description.append(title,meta);
     const actions=document.createElement("div"),load=document.createElement("button"),remove=document.createElement("button");load.textContent=translate("charts.edit",locale);remove.textContent=translate("charts.delete",locale);
-    load.addEventListener("click",()=>{showView("charts");$("#chart-title").value=schema.title;$("#chart-type").value=schema.type;updateChartForm();fillSelect($("#chart-dimension"),dataset?.headers??[],schema.dimensionFields??[schema.dimension]);$("#chart-series-by").value=schema.seriesBy??"";$("#chart-aggregate").value=schema.aggregate??"sum";$("#chart-measure").value=schema.measure??"";renderSeriesEditor(schema.series??[{id:"legacy",label:schema.measure??schema.aggregate,measure:schema.measure,formula:schema.formula??schema.aggregate,revenueField:schema.revenueField,costField:schema.costField}]);for(const [id,key] of [["#chart-open","openField"],["#chart-high","highField"],["#chart-low","lowField"],["#chart-close","closeField"]])$(id).value=schema[key]??"";$("#save-chart").dataset.editId=schema.chartId;previewBuilder();});
+    load.addEventListener("click",()=>{showView("charts");$("#chart-title").value=schema.title;$("#chart-type").value=schema.type;fillSelect($("#chart-dimension"),dataset?.headers??[],schema.dimensionFields??[schema.dimension]);$("#chart-series-by").value=schema.seriesBy??"";$("#chart-series-limit").value=schema.seriesLimit??8;activeChartPeriod={dateGrain:schema.dateGrain,dateField:schema.dateField,yearField:schema.yearField,monthField:schema.monthField};$("#chart-aggregate").value=schema.aggregate??"sum";$("#chart-measure").value=schema.measure??"";updateChartForm();renderSeriesEditor(schema.series??[{id:"legacy",label:schema.measure??schema.aggregate,measure:schema.measure,formula:schema.formula??schema.aggregate,revenueField:schema.revenueField,costField:schema.costField}]);for(const [id,key] of [["#chart-open","openField"],["#chart-high","highField"],["#chart-low","lowField"],["#chart-close","closeField"]])$(id).value=schema[key]??"";$("#save-chart").dataset.editId=schema.chartId;previewBuilder();});
     remove.addEventListener("click",async()=>{await setCharts(charts.filter(chart=>chart.chartId!==schema.chartId));await renderCharts();notify("Grafik silindi.");});
     actions.append(load,remove);row.append(description,actions);list.append(row);
   }
 }
 
-function previewBuilder(){const title=$("#chart-title").value.trim()||"Yeni grafik",type=$("#chart-type").value,dimensionFields=[...$("#chart-dimension").selectedOptions].map(option=>option.value).filter(Boolean),series=readChartSeries();const seriesBy=$("#chart-series-by").value;const schema={schemaVersion:2,chartId:"preview",title,type,dimension:dimensionFields[0]??$("#chart-dimension").value,dimensionFields,seriesBy,sort:seriesBy||series.some(item=>item.formula==="growth")?"chronological":undefined,series,measure:series[0]?.measure??$("#chart-measure").value,aggregate:series[0]?.formula??$("#chart-aggregate").value,openField:$("#chart-open").value,highField:$("#chart-high").value,lowField:$("#chart-low").value,closeField:$("#chart-close").value};const issue=chartRequirementsHint(schema);if(issue){showChartPreviewHint(issue);return;}try{drawChart($("#chart-preview"),schema,valueForSchema(schema));}catch(error){const target=$("#chart-preview");target.replaceChildren();const message=document.createElement("p");message.className="error";message.textContent=error.message;target.append(message);}}
+function previewBuilder(){const title=$("#chart-title").value.trim()||"Yeni grafik",type=$("#chart-type").value,dimensionFields=[...$("#chart-dimension").selectedOptions].map(option=>option.value).filter(Boolean),series=readChartSeries();const seriesBy=$("#chart-series-by").value;const seriesLimit=seriesBy?Number($("#chart-series-limit").value)||undefined:undefined;const schema={schemaVersion:2,chartId:"preview",title,type,dimension:dimensionFields[0]??$("#chart-dimension").value,dimensionFields,seriesBy,seriesLimit,...activeChartPeriod,sort:seriesBy||series.some(item=>item.formula==="growth")?"chronological":undefined,series,measure:series[0]?.measure??$("#chart-measure").value,aggregate:series[0]?.formula??$("#chart-aggregate").value,openField:$("#chart-open").value,highField:$("#chart-high").value,lowField:$("#chart-low").value,closeField:$("#chart-close").value};const issue=chartRequirementsHint(schema);if(issue){showChartPreviewHint(issue);return;}try{drawChart($("#chart-preview"),schema,valueForSchema(schema));}catch(error){const target=$("#chart-preview");target.replaceChildren();const message=document.createElement("p");message.className="error";message.textContent=error.message;target.append(message);}}
 
 function selectedAiProvider(){return AI_PROVIDERS.find(provider=>provider.id===$("#ai-provider").value)??AI_PROVIDERS[0];}
 function updateAiProviderForm(){
@@ -317,6 +376,28 @@ function createAiDataContext(){
   }
   return JSON.stringify({rowCount:dataset.rows.length,columns,numericSummaries:summaries});
 }
+function createLocalChartSuggestion(requestText){
+  if(!dataset)return null;
+  const normalize=value=>String(value??"").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("en-US");
+  const text=normalize(requestText),mappings=autoInsights?.mappings??detectSemanticMappings(dataset,currentProfile);
+  const wantsSupplier=/supplier|vendor|tedarikci/.test(text),wantsWarehouse=/warehouse|depo/.test(text),wantsRetail=/retail|perakende/.test(text);
+  const supplier=mappings.supplier??dataset.headers.find(name=>/supplier|vendor|tedarikci/i.test(normalize(name)));
+  let measure=wantsWarehouse?mappings.warehouseSales:wantsRetail?mappings.retailSales:mappings.revenue??mappings.warehouseSales??mappings.retailSales;
+  if(!measure)measure=currentProfile.find(field=>field.kind==="number"&&!/year|month|yil|ay/i.test(field.name))?.name;
+  if(!measure||wantsSupplier&&!supplier)return null;
+  const asksYear=/year|yearly|annual|yillik|yila|yil baz/.test(text),asksMonth=/month|monthly|aylik|aylara|ay baz/.test(text);
+  const dateField=mappings.date??currentProfile.find(field=>field.kind==="date")?.name??"";
+  const yearField=mappings.year??dataset.headers.find(name=>/^(year|yil|sene)$/i.test(normalize(name)))??"";
+  const monthField=mappings.month??dataset.headers.find(name=>/^(month|ay)$/i.test(normalize(name)))??"";
+  const temporal=Boolean(dateField||yearField||monthField),dateGrain=temporal?(asksYear&&!asksMonth?"year":"month"):"";
+  if(dateGrain==="year"&&!dateField&&!yearField||dateGrain==="month"&&!dateField&&!yearField&&!monthField)return null;
+  const dimensionFields=dateField?[dateField]:dateGrain==="year"?[yearField]:yearField&&monthField?[yearField,monthField]:[monthField||yearField];
+  const seriesBy=wantsSupplier?supplier:dateGrain==="month"&&yearField&&asksYear?yearField:"";
+  const chartType=/donut|doughnut|halka/.test(text)?"donut":/pie|pasta/.test(text)?"pie":/area|alan/.test(text)?"area":/bar|column|sutun|çubuk/.test(text)?"bar":/table|tablo/.test(text)?"table":temporal?"line":"bar";
+  const title=(dateGrain==="year"?"Yıllık ":dateGrain==="month"?"Aylık ":"")+measure+(wantsSupplier?" — tedarikçilere göre":"");
+  const distinct=seriesBy?new Set(dataset.rows.map(row=>String(row[seriesBy]??"(boş)"))).size:0;
+  return {title:title.slice(0,80),type:chartType,dimension:dimensionFields[0],dimensionFields,seriesBy,seriesLimit:distinct>8?8:undefined,dateGrain,dateField,yearField:dateField?"":yearField,monthField:dateField?"":monthField,sort:"chronological",measure,aggregate:"sum",series:[{id:"local-sales",label:measure,measure,formula:"sum",aggregate:"sum",revenueField:"",costField:"",expression:""}],openField:"",highField:"",lowField:"",closeField:""};
+}
 function getAiConfigForSelected(){
   const provider=selectedAiProvider();
   return {provider:provider.id,model:$("#ai-model").value.trim(),baseUrl:provider.editableBaseUrl?$("#ai-base-url").value.trim():provider.baseUrl,apiKey:aiKeys[provider.id]??"",language:locale};
@@ -336,6 +417,7 @@ async function setupAiAssistant(){
     locale=LANGUAGES.some(item=>item.code===aiSettings.language)?aiSettings.language:"tr";
     $("#language-select").value=locale;
     applyTranslations(document,locale);
+    applyTheme(document.documentElement.dataset.theme??"system");
     aiKeys=local[AI_KEYS_KEY]&&typeof local[AI_KEYS_KEY]==="object"?local[AI_KEYS_KEY]:{};
     try{
       const legacy=await chrome.storage.session.get("veripusula.ai.sessionKeys.v1"),oldKeys=legacy["veripusula.ai.sessionKeys.v1"];
@@ -350,12 +432,69 @@ async function setupAiAssistant(){
   }catch(error){$("#ai-connection-status").textContent=`Uzantı depolaması açılamadı: ${error.message}`;}
 }
 
+async function setupRestApi(){
+  const saved=(await chrome.storage.local.get(REST_API_KEY))[REST_API_KEY];
+  if(!saved||typeof saved!=="object")return;
+  remoteConfig=saved;
+  $("#api-base-url").value=saved.baseUrl??"";
+  $("#api-tables-path").value=saved.tablesPath??"/api/tables";
+  $("#api-rows-path").value=saved.rowsPath??"/api/tables/{table}/rows";
+  $("#api-token").value=saved.token??"";
+  if(saved.selectedTable){const option=document.createElement("option");option.value=saved.selectedTable;option.textContent=saved.selectedTable;$("#api-table").replaceChildren(option);$("#api-table").disabled=false;$("#api-import-table").disabled=false;}
+  if(saved.autoRefresh&&dataset?.source?.type==="rest"){
+    const granted=await chrome.permissions.contains({origins:[apiOriginPermission(saved.baseUrl)]});
+    if(granted){startRemoteRefresh();void refreshRemoteCopy();}
+    else $("#api-status").textContent="API izni kaldırılmış. Tabloları yeniden okumak için izin verin.";
+  }
+}
+
+$("#api-load-tables").addEventListener("click",async()=>{
+  const button=$("#api-load-tables"),status=$("#api-status");button.disabled=true;status.textContent="Salt okunur tablo listesi alınıyor…";
+  try{
+    const config=restConfigFromForm(),origin=apiOriginPermission(config.baseUrl);
+    const granted=await chrome.permissions.request({origins:[origin]});
+    if(!granted)throw new Error("Bu API adresi için erişim izni verilmedi.");
+    await saveRestConfig({...config,autoRefresh:false});
+    const body=await fetchReadOnlyJson(resolveReadEndpoint(config.baseUrl,config.tablesPath),{token:config.token});
+    const tables=parseTableCatalog(body),select=$("#api-table");select.replaceChildren();
+    for(const table of tables){const option=document.createElement("option");option.value=table;option.textContent=table;select.append(option);}
+    select.disabled=!tables.length;$("#api-import-table").disabled=!tables.length;
+    if(tables.length){select.value=tables.includes(config.selectedTable)?config.selectedTable:tables[0];status.textContent=tables.length+" tablo bulundu. Seçip kopyalayın.";}
+    else status.textContent="API erişimi tamamlandı; listede tablo bulunamadı.";
+  }catch(error){status.textContent=error.message;void logError("rest.tables",error);}
+  finally{button.disabled=false;}
+});
+
+$("#api-import-table").addEventListener("click",async()=>{
+  const button=$("#api-import-table"),status=$("#api-status");button.disabled=true;status.textContent="Tablonun yerel kopyası alınıyor…";
+  try{
+    const config={...restConfigFromForm(),selectedTable:$("#api-table").value,autoRefresh:true};
+    if(!config.selectedTable)throw new Error("Önce okunacak tabloyu seçin.");
+    const granted=await chrome.permissions.contains({origins:[apiOriginPermission(config.baseUrl)]});
+    if(!granted)throw new Error("Önce tabloları okuyup bu API için erişim izni verin.");
+    const parsed=await fetchRemoteTable(config,config.selectedTable);
+    const next={name:"API kopyası · "+config.selectedTable,headers:parsed.headers,rows:parsed.rows,importedAt:new Date().toISOString(),source:{type:"rest",table:config.selectedTable}};
+    await saveDataset(next);dataset=next;currentProfile=profileDataset(next);await saveRestConfig(config);await prepareAutoInsights();updateDataUI();startRemoteRefresh();
+    status.textContent=parsed.rows.length.toLocaleString(locale)+" satırın yerel kopyası alındı. Sunucuda değişiklik yapılmadı.";
+  }catch(error){status.textContent=error.message;void logError("rest.copy",error,{table:$("#api-table").value});}
+  finally{button.disabled=false;}
+});
+
+$("#api-stop-refresh").addEventListener("click",async()=>{
+  clearInterval(remoteRefreshTimer);remoteRefreshTimer=0;
+  if(remoteConfig){remoteConfig={...remoteConfig,autoRefresh:false};await chrome.storage.local.set({[REST_API_KEY]:remoteConfig});}
+  $("#api-stop-refresh").hidden=true;$("#api-status").textContent="Otomatik yenileme durduruldu. Yerel kopya korunuyor.";
+});
+
+setupTheme();
+setupRestApi().catch(error=>{$("#api-status").textContent="API ayarları açılamadı: "+error.message;});
 $("#ai-provider").addEventListener("change",updateAiProviderForm);
 $("#language-select").addEventListener("change",async event=>{
   locale=LANGUAGES.some(item=>item.code===event.target.value)?event.target.value:"tr";
   aiSettings={...aiSettings,language:locale};
   const currentSeries=readChartSeries();
   applyTranslations(document,locale);
+  applyTheme(document.documentElement.dataset.theme??"system");
   updateLocalizedDataLabels();
   await chrome.storage.local.set({[AI_SETTINGS_KEY]:aiSettings});
   await renderCharts();
@@ -448,19 +587,27 @@ $("#ai-chart-suggest").addEventListener("click",async()=>{
   try{
     if(!dataset)throw new Error("Önce veri dosyası ekleyin.");
     if(!requestText)throw new Error("Grafiğin nasıl görünmesini istediğinizi yazın.");
-    if(!$("#ai-share-summary").checked)throw new Error("Sütun adlarını AI'ya göndermek için Sohbet bölümünde özet paylaşım iznini açın.");
     const context=JSON.stringify({columns:currentProfile.map(field=>({name:field.name,type:field.kind})),knownMappings:autoInsights?.mappings??{}});
-    const systemPrompt="Turn the user's natural-language request into a deterministic VeriPusula BI chart schema. Return only JSON with title, type, dimensionFields (1-4 exact column names), optional seriesBy (one exact column used for color), series (up to 8 objects with id, label, measure, formula, revenueField, costField, expression), and candlestick OHLC fields only if needed. Allowed type: bar, line, area, pie, donut, scatter, candlestick, table. Allowed formulas: sum, average, count, profit, loss, margin, growth, custom. For custom formulas, use bracketed exact numeric column names like [Sales] - [Cost], arithmetic + - * / parentheses, and abs/min/max/round only. Never invent column names, calculate data, or write executable code. Growth needs a numeric measure and chronological dimension. When the user asks for month-colored-by-year lines, use Month as dimensionFields and Year as seriesBy. Profit/loss/margin require exact revenueField and costField.";
-    const text=await requestAiProvider(config,[{role:"user",content:requestText}],{context,systemPrompt});
-    const suggestion=parseFlexibleChartSuggestion(text,{headers:dataset.headers,numericFields:currentProfile.filter(field=>field.kind==="number").map(field=>field.name)});
+    const systemPrompt="Turn the user's natural-language request into one deterministic chart schema. Return exactly one JSON object, without markdown or explanations. Include title, type, dimensionFields (1-4 exact column names), optional seriesBy, optional seriesLimit (1-8 when there are many color groups), optional dateGrain (month/year), dateField or yearField/monthField as needed, series (up to 8 objects with id, label, measure, formula, revenueField, costField, expression), and OHLC fields only for candlestick. Allowed type: bar, line, area, pie, donut, scatter, candlestick, table. Allowed formulas: sum, average, count, profit, loss, margin, growth, custom. For custom formulas, use bracketed exact numeric column names like [Sales] - [Cost], arithmetic + - * / parentheses, and abs/min/max/round only. Never invent column names, calculate data, or write executable code. Growth needs a numeric measure and chronological dimension. For monthly comparison by year use dateGrain month and seriesBy with the exact year column; for monthly supplier charts use the supplier column as seriesBy and seriesLimit 8. Profit/loss/margin require exact revenueField and costField.";
+    let suggestion,usedLocalFallback=false;
+    try{
+      if(!$("#ai-share-summary").checked)throw new Error("AI özeti paylaşma izni kapalı.");
+      const text=await requestAiProvider(config,[{role:"user",content:requestText}],{context,systemPrompt,jsonMode:true});
+      suggestion=parseFlexibleChartSuggestion(text,{headers:dataset.headers,numericFields:currentProfile.filter(field=>field.kind==="number").map(field=>field.name)});
+    }catch(error){
+      suggestion=createLocalChartSuggestion(requestText);
+      if(!suggestion)throw error;
+      usedLocalFallback=true;
+      logDeveloperEvent("chart.suggestion.local-fallback",{reasonCode:error.code??"CHART_SCHEMA_UNAVAILABLE",provider:config.provider});
+    }
     const schema={schemaVersion:2,chartId:"ai-preview",datasetId:"active",palette:"blue",...suggestion};
     aggregateChart(dataset,schema);
     $("#chart-type").value=suggestion.type;updateChartForm();
-    $("#chart-title").value=suggestion.title;fillSelect($("#chart-dimension"),dataset.headers,suggestion.dimensionFields);$("#chart-series-by").value=suggestion.seriesBy;
+    $("#chart-title").value=suggestion.title;fillSelect($("#chart-dimension"),dataset.headers,suggestion.dimensionFields);$("#chart-series-by").value=suggestion.seriesBy;$("#chart-series-limit").value=suggestion.seriesLimit??8;activeChartPeriod={dateGrain:suggestion.dateGrain,dateField:suggestion.dateField,yearField:suggestion.yearField,monthField:suggestion.monthField};updateChartForm();
     $("#chart-measure").value=suggestion.measure;$("#chart-aggregate").value=suggestion.aggregate??"sum";renderSeriesEditor(suggestion.series);
     for(const [id,key] of [["#chart-open","openField"],["#chart-high","highField"],["#chart-low","lowField"],["#chart-close","closeField"]])$(id).value=suggestion[key];
     delete $("#save-chart").dataset.editId;$("#chart-error").textContent="";previewBuilder();
-    status.textContent="Grafik önerisi hazır. Grupları ve formülleri düzenleyip grafiği kaydedebilirsiniz.";
+    status.textContent=usedLocalFallback?"LLM yanıtı okunamadı veya paylaşım izni kapalıydı. Yerel sütun eşleştirmesiyle öneri hazırlandı; ölçüyü kontrol edip kaydedin.":"Grafik önerisi hazır. Grupları ve formülleri düzenleyip grafiği kaydedebilirsiniz.";
   }catch(error){status.textContent=error.name==="AbortError"?"AI isteği zaman aşımına uğradı.":error.message;void logError("assistant.chart-suggestion.ui",error,{provider:config.provider,model:config.model});}
   finally{button.disabled=false;}
 });
@@ -473,7 +620,7 @@ $("#file-input").addEventListener("change",event=>{
   $("#import-preview-head").replaceChildren();$("#import-preview-body").replaceChildren();
   $("#import-options").hidden=!pendingFile;
   const name=pendingFile?.name.toLowerCase()??"";
-  $("#text-import-options").hidden=/\.xlsx$/.test(name)||/\.(json|jsonl|ndjson)$/.test(name);
+  $("#text-import-options").hidden=/\.(xlsx|pptx)$/.test(name)||/\.(json|jsonl|ndjson)$/.test(name);
   $("#import-sheet-wrap").hidden=true;
   $("#import-status").textContent=pendingFile?`${pendingFile.name} seçildi. Ayarları belirleyip önizlemeyi açın.`:"";
 });
@@ -493,6 +640,13 @@ $("#preview-file").addEventListener("click",async()=>{
       $("#import-status").textContent=`${pendingWorkbook.sheetNames.length} Excel sayfası bulundu. Önizlenen: ${$("#import-sheet").value} · ${pendingParsed.rows.length.toLocaleString("tr-TR")} kayıt.`;
       return;
     }
+    if(pendingFile.name.toLowerCase().endsWith(".pptx")){
+      if(!pendingWorkbook){const parsed=await parsePptxWorkbook(await pendingFile.arrayBuffer());pendingWorkbook={sheetNames:["PowerPoint"],sheets:{PowerPoint:parsed}};}
+      $("#import-sheet-wrap").hidden=true;
+      pendingParsed=pendingWorkbook.sheets.PowerPoint;renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;
+      $("#import-status").textContent="Sunumdaki metin/tablo verileri bulundu: "+pendingParsed.rows.length.toLocaleString(locale)+" kayıt.";
+      return;
+    }
     const encoding=$("#import-encoding").value;
     const text=new TextDecoder(encoding).decode(await pendingFile.arrayBuffer());
     const selectedDelimiter=$("#import-delimiter").value;
@@ -507,7 +661,7 @@ $("#preview-file").addEventListener("click",async()=>{
   }catch(error){pendingParsed=null;$("#confirm-import").hidden=true;$("#import-status").textContent=error.message;}
 });
 $("#import-sheet").addEventListener("change",()=>{
-  if(!pendingWorkbook)return;
+  if(!pendingWorkbook||!pendingWorkbook.sheets[$("#import-sheet").value])return;
   pendingParsed=pendingWorkbook.sheets[$("#import-sheet").value]??null;
   if(!pendingParsed){$("#confirm-import").hidden=true;return;}
   renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;
@@ -516,6 +670,7 @@ $("#import-sheet").addEventListener("change",()=>{
 $("#confirm-import").addEventListener("click",async()=>{
   try{
     if(!pendingFile||!pendingParsed)throw new Error("Önce dosyayı önizleyin.");
+    clearInterval(remoteRefreshTimer);remoteRefreshTimer=0;$("#api-stop-refresh").hidden=true;
     const sourceName=pendingWorkbook?`${pendingFile.name} · ${$("#import-sheet").value}`:pendingFile.name;
     const next={name:sourceName,headers:pendingParsed.headers,rows:pendingParsed.rows,importedAt:new Date().toISOString()};
     await saveDataset(next);dataset=next;currentProfile=profileDataset(dataset);await prepareAutoInsights();updateDataUI();
@@ -527,10 +682,12 @@ $("#confirm-import").addEventListener("click",async()=>{
 $("#delete-dataset").addEventListener("click",async()=>{await removeDataset();dataset=null;currentProfile=[];autoInsights=null;updateDataUI();$("#preview-head").replaceChildren();$("#preview-body").replaceChildren();notify("Bu Chrome profilindeki yerel veri kopyası silindi.");});
 $("#export-csv").addEventListener("click",()=>{if(dataset)downloadFile(`${dataset.name.replace(/\.[^.]+$/,"")}.csv`,exportRowsAsCsv(dataset),"text/csv;charset=utf-8");});
 $("#export-json").addEventListener("click",()=>{if(dataset)downloadFile(`${dataset.name.replace(/\.[^.]+$/,"")}.json`,JSON.stringify(dataset.rows,null,2),"application/json;charset=utf-8");});
-$("#export-report").addEventListener("click",async()=>{if(dataset)downloadFile("veripusula-rapor.html",createHtmlReport(dataset,[...(autoInsights?.charts??[]),...await getCharts()],new Date().toISOString(),{locale,kpis:autoInsights?.kpis??[]}),"text/html;charset=utf-8");});
+$("#export-report").addEventListener("click",async()=>{if(dataset)downloadFile("datacompass-report.html",createHtmlReport(dataset,[...(autoInsights?.charts??[]),...await getCharts()],new Date().toISOString(),{locale,kpis:autoInsights?.kpis??[]}),"text/html;charset=utf-8");});
 
 for(const selector of ["#chart-title","#chart-dimension","#chart-measure","#chart-aggregate","#chart-open","#chart-high","#chart-low","#chart-close","#chart-series-by"])$(selector).addEventListener("input",previewBuilder);
-for(const selector of ["#chart-dimension","#chart-series-by"])$(selector).addEventListener("change",previewBuilder);
+$("#chart-series-by").addEventListener("change",()=>{updateChartForm();previewBuilder();});
+$("#chart-series-limit").addEventListener("input",previewBuilder);
+$("#chart-dimension").addEventListener("change",previewBuilder);
 $("#chart-add-series").addEventListener("click",()=>{appendSeriesEditorRow({id:"series-"+($("#chart-series-list").children.length+1),formula:"sum"});previewBuilder();});
 $("#chart-type").addEventListener("change",()=>{updateChartForm();previewBuilder();});
 $("#metric-formula").addEventListener("change",updateMetricForm);
@@ -554,17 +711,22 @@ $("#compare-periods").addEventListener("click",()=>{
     $("#analysis-error").textContent="";
   }catch(error){$("#analysis-error").textContent=error.message;void logError("analysis.period.ui",error,{measure:$("#period-measure").value,aggregate:$("#period-aggregate").value});}
 });
-async function refreshErrorLogUI(){
+async function refreshErrorLogUI(query=""){
   const output=$("#error-log-status");
-  try{const entries=await getErrorLog();output.textContent=entries.length?JSON.stringify(entries,null,2):translate("diagnostics.empty",locale);}
+  try{
+    const entries=await getLogEntries(),needle=String(query).trim().toLocaleLowerCase(locale);
+    const filtered=needle?entries.filter(entry=>JSON.stringify(entry).toLocaleLowerCase(locale).includes(needle)):entries;
+    output.textContent=filtered.length?filtered.slice(-200).map(entry=>JSON.stringify(entry)).join("\n"):(entries.length?"Aramayla eşleşen kayıt yok.":translate("diagnostics.empty",locale));
+  }
   catch(error){output.textContent=error.message;void logError("diagnostics.read",error);}
 }
-$("#export-errors").addEventListener("click",async()=>{const entries=await getErrorLog();downloadFile("veripusula-hata-kaydi.json",JSON.stringify(entries,null,2),"application/json;charset=utf-8");notify(translate("status.errorsDownloaded",locale));});
+$("#log-search").addEventListener("input",event=>{void refreshErrorLogUI(event.target.value);});
+$("#export-errors").addEventListener("click",async()=>{const entries=await getLogEntries();downloadFile("datacompass-local-logs.jsonl",entries.map(entry=>JSON.stringify(entry)).join("\n"),"application/x-ndjson;charset=utf-8");notify(translate("status.errorsDownloaded",locale));});
 $("#clear-errors").addEventListener("click",async()=>{await clearErrorLog();await refreshErrorLogUI();notify(translate("status.errorsCleared",locale));});
 $("#save-chart").addEventListener("click",async()=>{
   const chartType=$("#chart-type").value;
   const series=readChartSeries(),dimensionFields=[...$("#chart-dimension").selectedOptions].map(option=>option.value).filter(Boolean);
-  const schema={schemaVersion:2,chartId:$("#save-chart").dataset.editId||crypto.randomUUID(),title:$("#chart-title").value.trim(),type:chartType,dimension:dimensionFields[0]??"",dimensionFields,seriesBy:$("#chart-series-by").value,sort:$("#chart-series-by").value||series.some(item=>item.formula==="growth")?"chronological":undefined,series,measure:series[0]?.measure??$("#chart-measure").value,aggregate:["scatter","candlestick"].includes(chartType)?null:series[0]?.formula??$("#chart-aggregate").value,formula:series[0]?.formula,revenueField:series[0]?.revenueField,costField:series[0]?.costField,expression:series[0]?.expression,openField:$("#chart-open").value,highField:$("#chart-high").value,lowField:$("#chart-low").value,closeField:$("#chart-close").value,datasetId:"active",structureKey:dataset?datasetStructureKey(dataset,currentProfile):"",palette:"blue",updatedAt:new Date().toISOString()};
+  const schema={schemaVersion:2,chartId:$("#save-chart").dataset.editId||crypto.randomUUID(),title:$("#chart-title").value.trim(),type:chartType,dimension:dimensionFields[0]??"",dimensionFields,seriesBy:$("#chart-series-by").value,seriesLimit:$("#chart-series-by").value?Number($("#chart-series-limit").value)||undefined:undefined,...activeChartPeriod,sort:$("#chart-series-by").value||series.some(item=>item.formula==="growth")?"chronological":undefined,series,measure:series[0]?.measure??$("#chart-measure").value,aggregate:["scatter","candlestick"].includes(chartType)?null:series[0]?.formula??$("#chart-aggregate").value,formula:series[0]?.formula,revenueField:series[0]?.revenueField,costField:series[0]?.costField,expression:series[0]?.expression,openField:$("#chart-open").value,highField:$("#chart-high").value,lowField:$("#chart-low").value,closeField:$("#chart-close").value,datasetId:"active",structureKey:dataset?datasetStructureKey(dataset,currentProfile):"",palette:"blue",updatedAt:new Date().toISOString()};
   const error=$("#chart-error");error.textContent="";
   const issue=chartRequirementsHint(schema);if(issue){error.textContent=issue;return;}
   try{aggregateChart(dataset,schema);

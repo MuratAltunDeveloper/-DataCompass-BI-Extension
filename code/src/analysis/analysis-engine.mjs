@@ -155,9 +155,24 @@ function aggregateChartInternal(dataset, schema) {
     const distinct=new Set();
     for(const row of rows){
       distinct.add(String(row[schema.seriesBy]??"(boş)"));
-      if(distinct.size>MAX_CHART_SERIES)throw new Error("Bir grafikte en fazla "+MAX_CHART_SERIES+" renk serisi gösterilebilir.");
     }
     categories=[...distinct].sort(compareCategoryValues);
+    if(categories.length>MAX_CHART_SERIES){
+      const limit=Number(schema.seriesLimit);
+      if(!Number.isInteger(limit)||limit<1||limit>MAX_CHART_SERIES)throw new Error("Bir grafikte en fazla "+MAX_CHART_SERIES+" renk serisi gösterilebilir. İlk grupları göstermek için seri sınırı seçin.");
+      const primary=metrics[0],formula=primary.formula??primary.aggregate??"sum",scores=new Map(categories.map(category=>[category,0]));
+      for(let index=0;index<rows.length;index++){
+        const row=rows[index],category=String(row[schema.seriesBy]??"(boş)");let value=0;
+        if(formula==="count")value=1;
+        else if(["profit","loss","margin"].includes(formula)){
+          const revenue=chartNumber(row[primary.revenueField],primary.revenueField,index+1),cost=chartNumber(row[primary.costField],primary.costField,index+1);
+          if(revenue!==null&&cost!==null){const delta=revenue-cost;value=formula==="loss"?Math.max(-delta,0):delta;}
+        }else if(formula==="custom")value=evaluateFormula(primary.expression,row,headers)??0;
+        else value=chartNumber(row[primary.measure],primary.measure,index+1)??0;
+        scores.set(category,(scores.get(category)??0)+value);
+      }
+      categories=[...categories].sort((a,b)=>(scores.get(b)??0)-(scores.get(a)??0)||compareCategoryValues(a,b)).slice(0,limit);
+    }
   }
   const groups = new Map();
   for (let rowIndex=0;rowIndex<rows.length;rowIndex++) {
@@ -363,7 +378,7 @@ export function createHtmlReport(dataset, chartSchemas = [], generatedAt = new D
   }).join("");
   const safeTime = escapeHtml(new Date(generatedAt).toLocaleString(locale));
   const kpiSection=kpiReports?`<section><h2>${escapeHtml(translate("dashboard.automaticKpis",locale))}</h2><table><thead><tr><th>${escapeHtml(translate("report.column",locale))}</th><th>${escapeHtml(translate("report.result",locale))}</th></tr></thead><tbody>${kpiReports}</tbody></table></section>`:"";
-  return `<!doctype html><html lang="${escapeHtml(locale)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(dataset.name ?? "VeriPusula report")}</title><style>body{font:15px Arial,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#172b4d}h1{font-size:26px}p{color:#65758b}table{border-collapse:collapse;width:100%;margin:12px 0 24px}th,td{border-bottom:1px solid #dce3ec;text-align:left;padding:8px}th{background:#f3f6fa}section{margin-top:32px}@media print{body{margin:0;max-width:none}}</style><body><h1>${escapeHtml(dataset.name ?? "VeriPusula report")}</h1><p>${escapeHtml(translate("report.generated",locale))}: ${safeTime}</p><p>${dataset.rows.length} ${escapeHtml(translate("dashboard.rowCount",locale))} · ${dataset.headers.length} ${escapeHtml(translate("dashboard.fieldCount",locale))}</p><h2>${escapeHtml(translate("dashboard.dataSummary",locale))}</h2><table><thead><tr><th>${escapeHtml(translate("report.column",locale))}</th><th>${escapeHtml(translate("report.kind",locale))}</th><th>${escapeHtml(translate("report.empty",locale))}</th><th>${escapeHtml(translate("report.distinct",locale))}</th></tr></thead><tbody>${fieldRows}</tbody></table>${kpiSection}${chartReports}</body></html>`;
+  return `<!doctype html><html lang="${escapeHtml(locale)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(dataset.name ?? "DataCompass report")}</title><style>body{font:15px Arial,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#172b4d}h1{font-size:26px}p{color:#65758b}table{border-collapse:collapse;width:100%;margin:12px 0 24px}th,td{border-bottom:1px solid #dce3ec;text-align:left;padding:8px}th{background:#f3f6fa}section{margin-top:32px}@media print{body{margin:0;max-width:none}}</style><body><h1>${escapeHtml(dataset.name ?? "DataCompass report")}</h1><p>${escapeHtml(translate("report.generated",locale))}: ${safeTime}</p><p>${dataset.rows.length} ${escapeHtml(translate("dashboard.rowCount",locale))} · ${dataset.headers.length} ${escapeHtml(translate("dashboard.fieldCount",locale))}</p><h2>${escapeHtml(translate("dashboard.dataSummary",locale))}</h2><table><thead><tr><th>${escapeHtml(translate("report.column",locale))}</th><th>${escapeHtml(translate("report.kind",locale))}</th><th>${escapeHtml(translate("report.empty",locale))}</th><th>${escapeHtml(translate("report.distinct",locale))}</th></tr></thead><tbody>${fieldRows}</tbody></table>${kpiSection}${chartReports}</body></html>`;
 }
 
 function zipText(data, start, length) {
@@ -428,7 +443,7 @@ function xmlAttr(attributes, name) {
 }
 
 function xmlTexts(fragment) {
-  return [...fragment.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(match => xmlEntities(match[1])).join("");
+  return [...fragment.matchAll(/<(?:[A-Za-z0-9_.-]+:)?t\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_.-]+:)?t>/g)].map(match => xmlEntities(match[1])).join("");
 }
 
 function zipPath(base, target) {
@@ -533,4 +548,48 @@ export async function parseXlsxWorkbook(input) {
     sheets[record.name] = parseXlsxSheet(sheetXml, sharedStrings, dateStyleIds, date1904);
   }
   return { sheetNames: sheetRecords.map(item => item.name), sheets };
+}
+
+/** Extract editable PowerPoint tables and text into local tabular rows without adding a dependency. */
+export async function parsePptxWorkbook(input){
+  const read=await openZip(input),presentationPath="ppt/presentation.xml",presentation=await read(presentationPath);
+  if(!presentation)throw new Error("Dosya geçerli bir PowerPoint PPTX sunumu değil.");
+  const rels=await read("ppt/_rels/presentation.xml.rels"),relationshipMap=new Map();
+  for(const match of rels.matchAll(/<Relationship\b([^>]*?)\/?\s*>/g)){
+    const id=xmlAttr(match[1],"Id"),target=xmlAttr(match[1],"Target");
+    if(id&&target)relationshipMap.set(id,zipPath(presentationPath,target));
+  }
+  const slideIds=[...presentation.matchAll(/<p:sldId\b([^>]*?)\/?\s*>/g)].map(match=>xmlAttr(match[1],"r:id")).filter(Boolean);
+  if(!slideIds.length)throw new Error("PowerPoint sunumunda okunabilir slayt bulunamadı.");
+  const tableRecords=[],textRecords=[];
+  for(let index=0;index<slideIds.length;index++){
+    const path=relationshipMap.get(slideIds[index]);
+    if(!path)continue;
+    const xml=await read(path);
+    for(const tableMatch of xml.matchAll(/<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/g)){
+      const matrix=[...tableMatch[1].matchAll(/<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g)].map(row=>[...row[1].matchAll(/<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g)].map(cell=>xmlTexts(cell[1])));
+      if(matrix.length<2)continue;
+      const width=Math.max(...matrix.map(row=>row.length));
+      const header=Array.from({length:Math.min(width,300)},(_,column)=>String(matrix[0][column]??"").trim()||"Column "+(column+1));
+      tableRecords.push({slide:index+1,header,rows:matrix.slice(1)});
+    }
+    if(!tableRecords.some(item=>item.slide===index+1)){
+      for(const paragraph of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)){
+        const text=xmlTexts(paragraph[1]).trim();
+        if(text)textRecords.push({Slide:index+1,Text:text});
+      }
+    }
+  }
+  if(tableRecords.length){
+    const headers=["Slide",...new Set(tableRecords.flatMap(table=>table.header))].slice(0,301);
+    const rows=[];
+    for(const table of tableRecords)for(const cells of table.rows){
+      const row={Slide:table.slide};
+      for(let column=0;column<table.header.length;column++)row[table.header[column]]=cells[column]??"";
+      rows.push(row);
+    }
+    if(rows.length)return {headers,rows:rows.map(row=>Object.fromEntries(headers.map(name=>[name,row[name]??""])))};
+  }
+  if(textRecords.length)return {headers:["Slide","Text"],rows:textRecords};
+  throw new Error("Sunumda aktarılabilecek metin veya tablo bulunamadı.");
 }
