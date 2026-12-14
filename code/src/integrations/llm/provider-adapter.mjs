@@ -98,7 +98,7 @@ function getSystemPrompt(systemPrompt, context, language) {
   ].filter(Boolean).join("\n\n");
 }
 
-export function buildAiRequest({ provider:providerId, apiKey = "", model = "", baseUrl = "", messages = [], context = "", systemPrompt = "", webSearch = false, jsonMode = false, language = "tr" }) {
+export function buildAiRequest({ provider:providerId, apiKey = "", model = "", baseUrl = "", messages = [], context = "", systemPrompt = "", webSearch = false, jsonMode = false, language = "tr", maxOutputTokens = 900 }) {
   const provider = providerById(providerId);
   if (!provider) throw new Error("Desteklenmeyen LLM sağlayıcısı.");
   if (!model.trim()) throw new Error("Model adı gerekli.");
@@ -115,7 +115,7 @@ export function buildAiRequest({ provider:providerId, apiKey = "", model = "", b
     body = {
       model:model.trim(), instructions,
       input:conversation.map(message => `${message.role === "assistant" ? "Asistan" : "Kullanıcı"}: ${message.content}`).join("\n\n"),
-      store:false
+      store:false, max_output_tokens:maxOutputTokens
     };
     if (webSearch) body.tools = [{ type:"web_search" }];
     if (jsonMode) body.text = { format:{ type:"json_object" } };
@@ -123,14 +123,14 @@ export function buildAiRequest({ provider:providerId, apiKey = "", model = "", b
     body = {
       systemInstruction:{ parts:[{ text:instructions }] },
       contents:conversation.map(message => ({ role:message.role === "assistant" ? "model" : "user", parts:[{ text:message.content }] })),
-      generationConfig:{ maxOutputTokens:900, ...(jsonMode ? { responseMimeType:"application/json" } : {}) }
+      generationConfig:{ maxOutputTokens, ...(jsonMode ? { responseMimeType:"application/json" } : {}) }
     };
   } else if (provider.format === "anthropic") {
-    body = { model:model.trim(), max_tokens:900, system:instructions, messages:conversation };
+    body = { model:model.trim(), max_tokens:maxOutputTokens, system:instructions, messages:conversation };
   } else if (provider.format === "cohere") {
-    body = { model:model.trim(), max_tokens:900, messages:[{ role:"system", content:instructions }, ...conversation] };
+    body = { model:model.trim(), max_tokens:maxOutputTokens, messages:[{ role:"system", content:instructions }, ...conversation] };
   } else if (CHAT_PROVIDERS.has(provider.id)) {
-    body = { model:model.trim(), max_tokens:900, messages:[{ role:"system", content:instructions }, ...conversation] };
+    body = { model:model.trim(), max_tokens:maxOutputTokens, messages:[{ role:"system", content:instructions }, ...conversation] };
     if (jsonMode) body.response_format = { type:"json_object" };
   } else {
     throw new Error("Bu sağlayıcının istek biçimi henüz desteklenmiyor.");

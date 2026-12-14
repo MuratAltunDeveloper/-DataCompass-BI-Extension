@@ -593,3 +593,33 @@ export async function parsePptxWorkbook(input){
   if(textRecords.length)return {headers:["Slide","Text"],rows:textRecords};
   throw new Error("Sunumda aktarılabilecek metin veya tablo bulunamadı.");
 }
+
+/** Best-effort local text extraction for text-based PDFs; scanned pages need OCR and are reported clearly. */
+export async function parsePdfWorkbook(input){
+  const bytes=input instanceof Uint8Array?input:new Uint8Array(input);
+  const source=new TextDecoder("latin1").decode(bytes);
+  if(!source.startsWith("%PDF-"))throw new Error("Dosya geçerli bir PDF değil.");
+  const streams=[];
+  for(const match of source.matchAll(/<<(.*?)>>\s*stream\r?\n/g)){
+    const start=match.index+match[0].length,end=source.indexOf("endstream",start);
+    if(end<0)continue;
+    let data=bytes.subarray(start,end);while(data.length&&(data.at(-1)===10||data.at(-1)===13))data=data.slice(0,-1);
+    if(/\/FlateDecode/.test(match[1])){
+      try{data=new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());}catch{continue;}
+    }else if(/\/Filter/.test(match[1])&&!/\/Filter\s*\/FlateDecode/.test(match[1]))continue;
+    streams.push(new TextDecoder("latin1").decode(data));
+  }
+  const decodeHex=hex=>{const clean=hex.replace(/\s/g,"");if(clean.length>=4&&clean.startsWith("FEFF")){let text="";for(let i=4;i+3<clean.length;i+=4)text+=String.fromCharCode(parseInt(clean.slice(i,i+4),16));return text;}return clean.match(/.{2}/g)?.map(pair=>String.fromCharCode(parseInt(pair,16))).join("")??"";};
+  const texts=[];
+  for(const stream of streams){
+    const operators=/\(((?:\\.|[^\\)])*)\)\s*Tj|\[((?:.|\n)*?)\]\s*TJ|<([\da-f\s]+)>\s*Tj/g;
+    for(const item of stream.matchAll(operators)){
+      if(item[1]!=null)texts.push(item[1].replace(/\\([()\\])/g,"$1").replace(/\\n/g," ").replace(/\\r/g," "));
+      else if(item[3])texts.push(decodeHex(item[3]));
+      else if(item[2])for(const part of item[2].matchAll(/\(((?:\\.|[^\\)])*)\)|<([\da-f\s]+)>/g))texts.push(part[1]!=null?part[1].replace(/\\([()\\])/g,"$1"):decodeHex(part[2]));
+    }
+  }
+  const lines=texts.map(value=>value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,"").trim()).filter(Boolean);
+  if(!lines.length)throw new Error("PDF içinde seçilebilir metin bulunamadı. Dosya taranmış olabilir; OCR gerekir.");
+  return {headers:["Page","Text"],rows:lines.map((Text,index)=>({Page:index+1,Text}))};
+}

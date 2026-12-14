@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
-import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parseDelimited, parsePptxWorkbook, parseXlsxWorkbook, profileDataset } from "../src/analysis/analysis-engine.mjs";
+import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parseDelimited, parsePdfWorkbook, parsePptxWorkbook, parseXlsxWorkbook, profileDataset } from "../src/analysis/analysis-engine.mjs";
 
 function makeZip(entries) {
   const localParts=[],centralParts=[];let offset=0;
@@ -20,6 +20,14 @@ test("CSV parser handles quoted commas, escaped quotes and line breaks", () => {
   assert.equal(result.rows.length, 2);
   assert.equal(result.rows[0].name, "A, B");
   assert.equal(result.rows[0].note, 'say "hi"');
+});
+
+test("PDF text extraction turns text operators into local rows and rejects scanned-only documents",async()=>{
+  const pdf=new TextEncoder().encode("%PDF-1.4\n1 0 obj << /Length 43 >> stream\nBT (Supplier) Tj (Sales 120) Tj ET\nendstream\nendobj\n%%EOF");
+  const parsed=await parsePdfWorkbook(pdf);
+  assert.equal(parsed.headers.join(","),"Page,Text");
+  assert.deepEqual(parsed.rows.map(row=>row.Text),["Supplier","Sales 120"]);
+  await assert.rejects(parsePdfWorkbook(new TextEncoder().encode("%PDF-1.4\n%%EOF")),/seçilebilir metin bulunamadı/);
 });
 
 test("TSV uses tab delimiters and keeps headers", () => {

@@ -38,11 +38,11 @@ async function assertProviderPermission(provider, baseUrl, permissionApi) {
   }
 }
 
-export async function requestAiProvider(config, messages, { context = "", systemPrompt = "", webSearch = false, jsonMode = false } = {}, dependencies = {}) {
+export async function requestAiProvider(config, messages, { context = "", systemPrompt = "", webSearch = false, jsonMode = false, maxOutputTokens = 900 } = {}, dependencies = {}) {
   if (!config.apiKey) throw new Error("Önce sağlayıcı ve API anahtar ayarlarını yapın.");
   const permissionApi = dependencies.permissionApi ?? globalThis.chrome?.permissions;
   await assertProviderPermission(config.provider, config.baseUrl, permissionApi);
-  let request = buildAiRequest({ ...config, messages, context, systemPrompt, webSearch, jsonMode });
+  let request = buildAiRequest({ ...config, messages, context, systemPrompt, webSearch, jsonMode, maxOutputTokens });
   const started=Date.now(),trace={provider:config.provider,model:config.model,messageCount:messages?.length??0,contextChars:context.length,webSearch,jsonMode};
   logDeveloperEvent("llm.request.start",trace);
   let requestBody={};
@@ -54,7 +54,7 @@ export async function requestAiProvider(config, messages, { context = "", system
     catch(error){
       if(!jsonMode||!isJsonModeUnsupported(error))throw error;
       logDeveloperEvent("llm.request.json-mode-fallback",{provider:config.provider,model:config.model,status:error.status});
-      request=buildAiRequest({...config,messages,context,systemPrompt,webSearch,jsonMode:false});
+      request=buildAiRequest({...config,messages,context,systemPrompt,webSearch,jsonMode:false,maxOutputTokens});
       try{requestBody=JSON.parse(request.init.body);}catch{requestBody={};}
       logDeveloperEvent("llm.request.payload.retry",{provider:config.provider,model:config.model,url:request.url,method:request.init.method,headers:request.init.headers,body:requestBody});
       body=await checkedFetch(request.url,request.init,dependencies);

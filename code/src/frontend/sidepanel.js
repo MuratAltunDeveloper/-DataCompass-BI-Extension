@@ -1,4 +1,4 @@
-import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parsePptxWorkbook, parseXlsxWorkbook, profileDataset } from "../analysis/analysis-engine.mjs";
+import { aggregateChart, calculateMetric, comparePeriods, createHtmlReport, exportRowsAsCsv, parseDataset, parsePdfWorkbook, parsePptxWorkbook, parseXlsxWorkbook, profileDataset } from "../analysis/analysis-engine.mjs";
 import { drawChart } from "../charts/chart-renderer.mjs";
 import { chartRequirementIssue } from "../charts/chart-schema.mjs";
 import { AI_PROVIDERS, parseFlexibleChartSuggestion, providerOrigin } from "../integrations/llm/provider-adapter.mjs";
@@ -620,8 +620,9 @@ $("#file-input").addEventListener("change",event=>{
   $("#import-preview-head").replaceChildren();$("#import-preview-body").replaceChildren();
   $("#import-options").hidden=!pendingFile;
   const name=pendingFile?.name.toLowerCase()??"";
-  $("#text-import-options").hidden=/\.(xlsx|pptx)$/.test(name)||/\.(json|jsonl|ndjson)$/.test(name);
+  $("#text-import-options").hidden=/\.(xlsx|pptx|pdf)$/.test(name)||/\.(json|jsonl|ndjson)$/.test(name);
   $("#import-sheet-wrap").hidden=true;
+  $("#ai-file-consent-wrap").hidden=true;$("#ai-normalize-file").hidden=true;$("#ai-file-consent").checked=false;
   $("#import-status").textContent=pendingFile?`${pendingFile.name} seçildi. Ayarları belirleyip önizlemeyi açın.`:"";
 });
 for(const selector of ["#import-delimiter","#import-header-row","#import-encoding"])$(selector).addEventListener("change",()=>{
@@ -636,15 +637,21 @@ $("#preview-file").addEventListener("click",async()=>{
       $("#import-sheet-wrap").hidden=false;
       fillSelect($("#import-sheet"),pendingWorkbook.sheetNames,pendingWorkbook.sheetNames[0]);
       pendingParsed=pendingWorkbook.sheets[$("#import-sheet").value];
-      renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;
+      renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;$("#ai-file-consent-wrap").hidden=false;$("#ai-normalize-file").hidden=false;
       $("#import-status").textContent=`${pendingWorkbook.sheetNames.length} Excel sayfası bulundu. Önizlenen: ${$("#import-sheet").value} · ${pendingParsed.rows.length.toLocaleString("tr-TR")} kayıt.`;
       return;
     }
     if(pendingFile.name.toLowerCase().endsWith(".pptx")){
       if(!pendingWorkbook){const parsed=await parsePptxWorkbook(await pendingFile.arrayBuffer());pendingWorkbook={sheetNames:["PowerPoint"],sheets:{PowerPoint:parsed}};}
       $("#import-sheet-wrap").hidden=true;
-      pendingParsed=pendingWorkbook.sheets.PowerPoint;renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;
+      pendingParsed=pendingWorkbook.sheets.PowerPoint;renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;$("#ai-file-consent-wrap").hidden=false;$("#ai-normalize-file").hidden=false;
       $("#import-status").textContent="Sunumdaki metin/tablo verileri bulundu: "+pendingParsed.rows.length.toLocaleString(locale)+" kayıt.";
+      return;
+    }
+    if(pendingFile.name.toLowerCase().endsWith(".pdf")){
+      pendingParsed=await parsePdfWorkbook(await pendingFile.arrayBuffer());
+      renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;$("#ai-file-consent-wrap").hidden=false;$("#ai-normalize-file").hidden=false;
+      $("#import-status").textContent=`PDF metni yerelde çıkarıldı: ${pendingParsed.rows.length.toLocaleString(locale)} metin parçası. Tarama/görüntü sayfaları OCR gerektirir.`;
       return;
     }
     const encoding=$("#import-encoding").value;
@@ -657,8 +664,32 @@ $("#preview-file").addEventListener("click",async()=>{
     pendingParsed=parsed;
     renderImportPreview(parsed);
     $("#confirm-import").hidden=false;
+      if(/\.(xlsx|pptx)$/.test(pendingFile.name.toLowerCase())){$("#ai-file-consent-wrap").hidden=false;$("#ai-normalize-file").hidden=false;}
     $("#import-status").textContent=`Önizleme: ${parsed.rows.length.toLocaleString("tr-TR")} kayıt, ${parsed.headers.length} sütun.`;
   }catch(error){pendingParsed=null;$("#confirm-import").hidden=true;$("#import-status").textContent=error.message;}
+});
+$("#ai-normalize-file").addEventListener("click",async()=>{
+  const button=$("#ai-normalize-file"),status=$("#import-status");
+  try{
+    if(!pendingParsed||!pendingFile)throw new Error("Önce belgenin yerel önizlemesini oluşturun.");
+    if(!$("#ai-file-consent").checked)throw new Error("Belge içeriği gönderilmeden önce açık izin vermelisiniz.");
+    const provider=selectedAiProvider(),config=getAiConfigForSelected();
+    if(!config.apiKey||!config.model)throw new Error("Önce AI Asistanı bölümünde model ve API anahtarı ayarlayın.");
+    const serialized=JSON.stringify({headers:pendingParsed.headers,rows:pendingParsed.rows.slice(0,1500)});
+    if(serialized.length>100000)throw new Error("Belge metni 100 KB sınırını aşıyor. Daha küçük sayfa/bölüm seçerek deneyin.");
+    button.disabled=true;status.textContent="Belge içeriği izin verdiğiniz AI sağlayıcısına gönderiliyor; bu işlem birkaç dakika sürebilir…";
+    const prompt="Convert the supplied document text into a clean table for local BI analysis. Return only JSON exactly shaped as {\"headers\":[string,...],\"rows\":[{column:value,...},...]}. Use exact source values, do not invent values, exclude page/slide labels unless analytically useful, use one consistent header set, preserve numeric values as numbers and dates as ISO strings. Keep at most 1500 data rows. If no reliable table can be formed, return {\"headers\":[\"Text\"],\"rows\":[{\"Text\":\"...\"}]} . Input document: "+serialized;
+    const response=await requestAiProvider(config,[{role:"user",content:prompt}],{jsonMode:true,maxOutputTokens:12000},{timeoutMs:300000});
+    const cleaned=response.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/i,"");
+    const result=JSON.parse(cleaned);
+    if(!Array.isArray(result.headers)||!result.headers.length||!Array.isArray(result.rows)||!result.rows.length)throw new Error("Model, doğrulanabilir başlık ve satır yapısı döndürmedi.");
+    const headers=result.headers.map(value=>String(value).trim()).filter(Boolean);
+    if(headers.length!==result.headers.length||headers.length>200||result.rows.length>1500)throw new Error("Model çıktısı izin verilen tablo sınırlarını aşıyor.");
+    const rows=result.rows.map(row=>Object.fromEntries(headers.map(header=>[header,row?.[header]??""])));
+    pendingParsed={headers,rows};renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;
+    status.textContent=`AI dönüşümü tamamlandı: ${rows.length.toLocaleString(locale)} satır, ${headers.length} sütun. İçe aktarmadan önce önizlemeyi kontrol edin.`;
+  }catch(error){status.textContent=error.message;void logError("import.ai-normalize",error,{fileType:pendingFile?.name.split(".").at(-1)});}
+  finally{button.disabled=false;}
 });
 $("#import-sheet").addEventListener("change",()=>{
   if(!pendingWorkbook||!pendingWorkbook.sheets[$("#import-sheet").value])return;
