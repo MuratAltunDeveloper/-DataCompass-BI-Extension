@@ -4,7 +4,7 @@ import { chartRequirementIssue } from "../charts/chart-schema.mjs";
 import { AI_PROVIDERS, parseFlexibleChartSuggestion, providerOrigin } from "../integrations/llm/provider-adapter.mjs";
 import { requestAiProvider, requestProviderModels } from "../services/llm-service.mjs";
 import { computeAutoInsights, datasetStructureKey, detectSemanticMappings, isSemanticMappingValid } from "../analysis/insight-engine.mjs";
-import { LANGUAGES, applyTranslations, translate } from "../i18n/i18n.mjs";
+import { LANGUAGES, applyTranslations, localizeErrorText, localizeText, translate } from "../i18n/i18n.mjs";
 import { clearErrorLog, getLogEntries, logDeveloperEvent, logError } from "../services/logger.mjs";
 import { apiOriginPermission, fetchReadOnlyJson, normalizeApiBaseUrl, parseRowsResponse, parseTableCatalog, resolveReadEndpoint } from "../integrations/data/rest-readonly-api.mjs";
 
@@ -35,9 +35,14 @@ let remoteConfig = null;
 const aiConversation = [];
 
 function notify(message) {
-  const element = $("#toast"); element.textContent = message; element.classList.add("show");
+  const element = $("#toast"); element.textContent = localizeText(message,locale); element.classList.add("show");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => element.classList.remove("show"), 2600);
 }
+
+const LOCALIZED_STATUS_SELECTORS="#api-status,#ai-connection-status,#ai-chat-status,#ai-chart-status,#import-status,#metric-result,#period-result,#analysis-error,#chart-error,#error-log-status";
+function localizeStatusNodes(){for(const element of document.querySelectorAll(LOCALIZED_STATUS_SELECTORS))for(const node of element.childNodes)if(node.nodeType===Node.TEXT_NODE){const value=localizeText(node.textContent,locale);if(value!==node.textContent)node.textContent=value;}}
+const statusObserver=new MutationObserver(records=>{for(const record of records){const element=record.target.nodeType===Node.TEXT_NODE?record.target.parentElement:record.target;if(element?.matches?.(LOCALIZED_STATUS_SELECTORS)||element?.closest?.(LOCALIZED_STATUS_SELECTORS)){for(const node of element.childNodes)if(node.nodeType===Node.TEXT_NODE){const value=localizeText(node.textContent,locale);if(value!==node.textContent)node.textContent=value;}}}});
+for(const element of document.querySelectorAll(LOCALIZED_STATUS_SELECTORS))statusObserver.observe(element,{childList:true,characterData:true,subtree:true});
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -78,7 +83,7 @@ function startRemoteRefresh(){
   clearInterval(remoteRefreshTimer);
   remoteRefreshTimer=setInterval(()=>{void refreshRemoteCopy();},10*60*1000);
   $("#api-stop-refresh").hidden=false;
-  $("#api-status").textContent="Salt okunur kopya 10 dakikada bir yenileniyor. Panel açıkken sonraki yenileme otomatik yapılır.";
+  $("#api-status").textContent=localizeText("Salt okunur kopya 10 dakikada bir yenileniyor. Panel açıkken sonraki yenileme otomatik yapılır.",locale);
 }
 async function refreshRemoteCopy(){
   if(remoteRefreshBusy||!remoteConfig?.autoRefresh||dataset?.source?.type!=="rest")return;
@@ -87,8 +92,8 @@ async function refreshRemoteCopy(){
     const parsed=await fetchRemoteTable(remoteConfig,remoteConfig.selectedTable);
     const next={...dataset,name:"API kopyası · "+remoteConfig.selectedTable,headers:parsed.headers,rows:parsed.rows,importedAt:new Date().toISOString(),source:{type:"rest",table:remoteConfig.selectedTable}};
     await saveDataset(next);dataset=next;currentProfile=profileDataset(dataset);await prepareAutoInsights();updateDataUI();
-    $("#api-status").textContent="Kopya yenilendi: "+new Date().toLocaleString(locale)+". Yalnızca GET isteği yapıldı.";
-  }catch(error){$("#api-status").textContent="Otomatik yenileme başarısız: "+error.message;void logError("rest.refresh",error,{table:remoteConfig.selectedTable});}
+    $("#api-status").textContent=localizeText("Kopya yenilendi: ",locale)+new Date().toLocaleString(locale)+localizeText(". Yalnızca GET isteği yapıldı.",locale);
+  }catch(error){$("#api-status").textContent=localizeText("Otomatik yenileme başarısız:",locale)+" "+localizeErrorText(error.message,locale);void logError("rest.refresh",error,{table:remoteConfig.selectedTable});}
   finally{remoteRefreshBusy=false;}
 }
 
@@ -103,7 +108,7 @@ function applyTheme(theme){
   const isDark=safeTheme==="dark"||(safeTheme==="system"&&globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches);
   const button=$("#theme-toggle");
   button.textContent=isDark?"☀":"☾";
-  const label=locale==="tr"?(isDark?"Açık temaya geç":"Koyu temaya geç"):(isDark?"Switch to light theme":"Switch to dark theme");
+  const label=localizeText(isDark?"Açık temaya geç":"Koyu temaya geç",locale);
   button.setAttribute("aria-label",label);button.title=label;button.setAttribute("aria-pressed",String(isDark));
 }
 
@@ -122,7 +127,7 @@ async function setupTheme(){
 
 function fillSelect(select, options, preferred = "") {
   select.replaceChildren();
-  const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = "Sütun seçin"; select.append(placeholder);
+  const placeholder = document.createElement("option"); placeholder.value = ""; placeholder.textContent = localizeText("Sütun seçin",locale); select.append(placeholder);
   const preferredValues=Array.isArray(preferred)?preferred:[preferred];
   for (const value of options) { const option = document.createElement("option"); option.value=value; option.textContent=value;if(preferredValues.includes(value))option.selected=true;select.append(option); }
   if(!select.multiple&&options.includes(preferred))select.value=preferred;
@@ -182,7 +187,7 @@ function updateDataUI() {
   updateMetricForm();
   updateChartForm();
   renderSeriesEditor();
-  renderCharts().catch(error=>notify(error.message));
+  renderCharts().catch(error=>notify(localizeErrorText(error.message,locale)));
 }
 
 async function prepareAutoInsights() {
@@ -234,8 +239,8 @@ function updateChartForm(){
   const dimensionOptions=scatter?numericFields:(dataset?.headers??[]),selectedDimension=[...$("#chart-dimension").selectedOptions].map(option=>option.value);
   fillSelect($("#chart-dimension"),dimensionOptions,selectedDimension);
   fillSelect($("#chart-series-by"),dataset?.headers??[],$("#chart-series-by").value);
-  $("#chart-dimension-label").textContent=scatter?"X ekseni (sayı)":candle?"Tarih / sıralama alanı":"Gruplama alanı";
-  $("#chart-measure-label").textContent=scatter?"Y ekseni (sayı)":"Hesaplanacak alan";
+  $("#chart-dimension-label").textContent=localizeText(scatter?"X ekseni (sayı)":candle?"Tarih / sıralama alanı":"Gruplama alanı",locale);
+  $("#chart-measure-label").textContent=localizeText(scatter?"Y ekseni (sayı)":"Hesaplanacak alan",locale);
   $("#chart-measure-wrap").hidden=candle;
   $("#chart-aggregate-wrap").hidden=candle||scatter;
   $("#candle-fields").hidden=!candle;
@@ -283,7 +288,7 @@ function readChartSeries(){
     return {id:"series-"+(index+1),label:label.trim()||measure||formula,measure,formula,revenueField,costField,expression};
   });
 }
-function formatNumber(value){return value===null?"Karşılaştırma için önceki dönem sıfır; yüzde değişim hesaplanamadı.":new Intl.NumberFormat("tr-TR",{maximumFractionDigits:2}).format(value);}
+function formatNumber(value){return value===null?localizeText("Karşılaştırma için önceki dönem sıfır; yüzde değişim hesaplanamadı.",locale):new Intl.NumberFormat(locale,{maximumFractionDigits:2}).format(value);}
 function downloadFile(filename, content, mime){
   const url=URL.createObjectURL(new Blob([content],{type:mime}));
   const link=document.createElement("a");link.href=url;link.download=filename;link.click();
@@ -329,7 +334,7 @@ async function renderCharts() {
       const values=dataset?valueForSchema(schema):[];
       drawChart(card,schema,values);
     } catch(error) {
-      card.textContent=`${schema.title}: ${error.message}`;card.classList.add("error");
+      card.textContent=`${schema.title}: ${localizeErrorText(error.message,locale)}`;card.classList.add("error");
       void logError("dashboard.chart",error,{chartId:schema.chartId,titleKey:schema.titleKey,dimensionFields:schema.dimensionFields??[schema.dimension]});
     }
     dashboard.append(card);
@@ -343,7 +348,7 @@ async function renderCharts() {
   }
 }
 
-function previewBuilder(){const title=$("#chart-title").value.trim()||"Yeni grafik",type=$("#chart-type").value,dimensionFields=[...$("#chart-dimension").selectedOptions].map(option=>option.value).filter(Boolean),series=readChartSeries();const seriesBy=$("#chart-series-by").value;const seriesLimit=seriesBy?Number($("#chart-series-limit").value)||undefined:undefined;const schema={schemaVersion:2,chartId:"preview",title,type,dimension:dimensionFields[0]??$("#chart-dimension").value,dimensionFields,seriesBy,seriesLimit,...activeChartPeriod,sort:seriesBy||series.some(item=>item.formula==="growth")?"chronological":undefined,series,measure:series[0]?.measure??$("#chart-measure").value,aggregate:series[0]?.formula??$("#chart-aggregate").value,openField:$("#chart-open").value,highField:$("#chart-high").value,lowField:$("#chart-low").value,closeField:$("#chart-close").value};const issue=chartRequirementsHint(schema);if(issue){showChartPreviewHint(issue);return;}try{drawChart($("#chart-preview"),schema,valueForSchema(schema));}catch(error){const target=$("#chart-preview");target.replaceChildren();const message=document.createElement("p");message.className="error";message.textContent=error.message;target.append(message);}}
+function previewBuilder(){const title=$("#chart-title").value.trim()||localizeText("Yeni analiz",locale),type=$("#chart-type").value,dimensionFields=[...$("#chart-dimension").selectedOptions].map(option=>option.value).filter(Boolean),series=readChartSeries();const seriesBy=$("#chart-series-by").value;const seriesLimit=seriesBy?Number($("#chart-series-limit").value)||undefined:undefined;const schema={schemaVersion:2,chartId:"preview",title,type,dimension:dimensionFields[0]??$("#chart-dimension").value,dimensionFields,seriesBy,seriesLimit,...activeChartPeriod,sort:seriesBy||series.some(item=>item.formula==="growth")?"chronological":undefined,series,measure:series[0]?.measure??$("#chart-measure").value,aggregate:series[0]?.formula??$("#chart-aggregate").value,openField:$("#chart-open").value,highField:$("#chart-high").value,lowField:$("#chart-low").value,closeField:$("#chart-close").value};const issue=chartRequirementsHint(schema);if(issue){showChartPreviewHint(localizeErrorText(issue,locale));return;}try{drawChart($("#chart-preview"),schema,valueForSchema(schema));}catch(error){const target=$("#chart-preview");target.replaceChildren();const message=document.createElement("p");message.className="error";message.textContent=localizeErrorText(error.message,locale);target.append(message);}}
 
 function selectedAiProvider(){return AI_PROVIDERS.find(provider=>provider.id===$("#ai-provider").value)??AI_PROVIDERS[0];}
 function updateAiProviderForm(){
@@ -352,10 +357,10 @@ function updateAiProviderForm(){
   $("#ai-base-url").value=saved.baseUrl??provider.baseUrl;
   $("#ai-base-url").required=Boolean(provider.editableBaseUrl);
   $("#ai-model").value=saved.model??provider.defaultModel;
-  $("#ai-model").placeholder=provider.defaultModel||"Model adını yazın veya modelleri yenileyin";
+  $("#ai-model").placeholder=provider.defaultModel||localizeText("Model adını yazın veya modelleri yenileyin",locale);
   $("#ai-model-list").replaceChildren();
   $("#ai-api-key").value="";
-  $("#ai-api-key").placeholder=aiKeys[provider.id]?"Anahtar kayıtlı; değiştirmek için yeni anahtar girin":"API anahtarını girin";
+  $("#ai-api-key").placeholder=localizeText(aiKeys[provider.id]?"Anahtar kayıtlı; değiştirmek için yeni anahtar girin":"API anahtarını girin",locale);
   $("#ai-web-search").disabled=!provider.webSearch;
   if(!provider.webSearch)$("#ai-web-search").checked=false;
   $("#ai-connection-status").textContent=aiKeys[provider.id]?"API anahtarı bu cihazda kayıtlı. Modelleri listeleyerek bağlantıyı sınayın.":"Henüz LLM anahtarı kaydedilmedi.";
@@ -429,7 +434,7 @@ async function setupAiAssistant(){
     updateAiProviderForm();
     await renderCharts();
     renderSeriesEditor(initialSeries);previewBuilder();
-  }catch(error){$("#ai-connection-status").textContent=`Uzantı depolaması açılamadı: ${error.message}`;}
+  }catch(error){$("#ai-connection-status").textContent=localizeText("Uzantı depolaması açılamadı:",locale)+" "+localizeErrorText(error.message,locale);}
 }
 
 async function setupRestApi(){
@@ -461,7 +466,7 @@ $("#api-load-tables").addEventListener("click",async()=>{
     select.disabled=!tables.length;$("#api-import-table").disabled=!tables.length;
     if(tables.length){select.value=tables.includes(config.selectedTable)?config.selectedTable:tables[0];status.textContent=tables.length+" tablo bulundu. Seçip kopyalayın.";}
     else status.textContent="API erişimi tamamlandı; listede tablo bulunamadı.";
-  }catch(error){status.textContent=error.message;void logError("rest.tables",error);}
+  }catch(error){status.textContent=localizeErrorText(error.message,locale);void logError("rest.tables",error);}
   finally{button.disabled=false;}
 });
 
@@ -476,7 +481,7 @@ $("#api-import-table").addEventListener("click",async()=>{
     const next={name:"API kopyası · "+config.selectedTable,headers:parsed.headers,rows:parsed.rows,importedAt:new Date().toISOString(),source:{type:"rest",table:config.selectedTable}};
     await saveDataset(next);dataset=next;currentProfile=profileDataset(next);await saveRestConfig(config);await prepareAutoInsights();updateDataUI();startRemoteRefresh();
     status.textContent=parsed.rows.length.toLocaleString(locale)+" satırın yerel kopyası alındı. Sunucuda değişiklik yapılmadı.";
-  }catch(error){status.textContent=error.message;void logError("rest.copy",error,{table:$("#api-table").value});}
+  }catch(error){status.textContent=localizeErrorText(error.message,locale);void logError("rest.copy",error,{table:$("#api-table").value});}
   finally{button.disabled=false;}
 });
 
@@ -487,7 +492,7 @@ $("#api-stop-refresh").addEventListener("click",async()=>{
 });
 
 setupTheme();
-setupRestApi().catch(error=>{$("#api-status").textContent="API ayarları açılamadı: "+error.message;});
+setupRestApi().catch(error=>{$("#api-status").textContent=localizeText("API ayarları açılamadı:",locale)+" "+localizeErrorText(error.message,locale);});
 $("#ai-provider").addEventListener("change",updateAiProviderForm);
 $("#language-select").addEventListener("change",async event=>{
   locale=LANGUAGES.some(item=>item.code===event.target.value)?event.target.value:"tr";
@@ -495,6 +500,8 @@ $("#language-select").addEventListener("change",async event=>{
   const currentSeries=readChartSeries();
   applyTranslations(document,locale);
   applyTheme(document.documentElement.dataset.theme??"system");
+  localizeStatusNodes();
+  updateAiProviderForm();updateChartForm();renderAutoKpis();
   updateLocalizedDataLabels();
   await chrome.storage.local.set({[AI_SETTINGS_KEY]:aiSettings});
   await renderCharts();
@@ -503,7 +510,7 @@ $("#language-select").addEventListener("change",async event=>{
 $("#ai-share-summary").addEventListener("change",async()=>{
   aiSettings={...aiSettings,shareSummary:$("#ai-share-summary").checked};
   try{await chrome.storage.local.set({[AI_SETTINGS_KEY]:aiSettings});}
-  catch(error){$("#ai-connection-status").textContent=`Gizlilik tercihi kaydedilemedi: ${error.message}`;}
+  catch(error){$("#ai-connection-status").textContent=localizeText("Gizlilik tercihi kaydedilemedi:",locale)+" "+localizeErrorText(error.message,locale);}
 });
 $("#ai-refresh-models").addEventListener("click",async()=>{
   const provider=selectedAiProvider(),config=getAiConfigForSelected(),key=$("#ai-api-key").value.trim()||getAiConfigForSelected().apiKey;
@@ -520,8 +527,8 @@ $("#ai-refresh-models").addEventListener("click",async()=>{
     const models=await requestProviderModels(config,{permissionApi:chrome.permissions,timeoutMs:30000});
     const list=$("#ai-model-list");list.replaceChildren();
     for(const model of models){const option=document.createElement("option");option.value=model;list.append(option);}
-    status.textContent=models.length?models.length+" model bulundu. Listeden seçin veya model adını kendiniz yazın.":"Bağlantı yanıt verdi ancak model listesi boş. Model adını kendiniz yazabilirsiniz.";
-  }catch(error){status.textContent=error.name==="AbortError"?"Model isteği zaman aşımına uğradı.":error.message;void logError("llm.models.ui",error,{provider:provider.id,model:config.model});}
+    status.textContent=models.length?translate("status.modelsFound",locale,{count:models.length}):translate("status.modelsEmpty",locale);
+  }catch(error){status.textContent=error.name==="AbortError"?localizeText("Model isteği zaman aşımına uğradı.",locale):localizeErrorText(error.message,locale);void logError("llm.models.ui",error,{provider:provider.id,model:config.model});}
   finally{button.disabled=false;}
 });
 $("#ai-connect-form").addEventListener("submit",async event=>{
@@ -537,8 +544,8 @@ $("#ai-connect-form").addEventListener("submit",async event=>{
     if(key){aiKeys={...aiKeys,[provider.id]:key};await chrome.storage.local.set({[AI_KEYS_KEY]:aiKeys});}
     await saveAiProviderSettings(provider,model,baseUrl);
     $("#ai-api-key").value="";
-    status.textContent="Ayarlar ve API anahtarı bu cihazda kaydedildi. Model listesiyle bağlantıyı sınayabilir veya sohbete geçebilirsiniz.";
-  }catch(error){status.textContent=error.message;void logError("llm.connect.ui",error,{provider:provider.id,model});}
+    status.textContent=localizeText("Ayarlar ve API anahtarı bu cihazda kaydedildi. Model listesiyle bağlantıyı sınayabilir veya sohbete geçebilirsiniz.",locale);
+  }catch(error){status.textContent=localizeErrorText(error.message,locale);void logError("llm.connect.ui",error,{provider:provider.id,model});}
 });
 $("#ai-disconnect").addEventListener("click",async()=>{
   const provider=selectedAiProvider(),baseUrl=provider.editableBaseUrl?$("#ai-base-url").value.trim():provider.baseUrl;
@@ -548,7 +555,7 @@ $("#ai-disconnect").addEventListener("click",async()=>{
     await chrome.permissions.remove({origins:[providerOrigin(provider.id,baseUrl)]});
     $("#ai-api-key").value="";$("#ai-api-key").placeholder="API anahtarını girin";
     $("#ai-connection-status").textContent="Bu cihazdaki API anahtarı ve sağlayıcı izni kaldırıldı.";
-  }catch(error){$("#ai-connection-status").textContent=`Bağlantı kesildi; ağ iznini tarayıcı ayarlarından da kaldırabilirsiniz. ${error.message}`;void logError("llm.disconnect.ui",error,{provider:provider.id});}
+  }catch(error){$("#ai-connection-status").textContent=localizeText("Bağlantı kesildi; ağ iznini tarayıcı ayarlarından da kaldırabilirsiniz.",locale)+" "+localizeErrorText(error.message,locale);void logError("llm.disconnect.ui",error,{provider:provider.id});}
 });
 $("#ai-chat-form").addEventListener("submit",async event=>{
   event.preventDefault();
@@ -556,13 +563,13 @@ $("#ai-chat-form").addEventListener("submit",async event=>{
   if(!question)return;
   const config=getAiConfigForSelected();
   if(!config.apiKey){status.textContent="Önce sağlayıcı ve API anahtarı ayarlarını yapın.";return;}
-  addAiMessage("user",question);$("#ai-chat-input").value="";status.textContent="Asistan yanıt hazırlıyor…";send.disabled=true;
+  addAiMessage("user",question);$("#ai-chat-input").value="";status.textContent=localizeText("Asistan yanıt hazırlıyor…",locale);send.disabled=true;
   try{
     const answer=await requestAiProvider(config,aiConversation,{context:$("#ai-share-summary").checked?createAiDataContext():"",webSearch:$("#ai-web-search").checked});
     addAiMessage("assistant",answer);status.textContent=$("#ai-web-search").checked?"Yanıt web aramasıyla hazırlandı. Kaynak ve güncellik bilgisini yanıt içinde kontrol edin.":"Yanıt hazırlandı.";
   }catch(error){
-    const message=error.name==="AbortError"?"İstek zaman aşımına uğradı. Yeniden deneyin.":error.message;
-    addAiMessage("assistant",message,true);status.textContent="Yanıt alınamadı.";void logError("assistant.chat.ui",error,{provider:config.provider,model:config.model});
+    const message=error.name==="AbortError"?localizeText("İstek zaman aşımına uğradı. Yeniden deneyin.",locale):localizeErrorText(error.message,locale);
+    addAiMessage("assistant",message,true);status.textContent=localizeText("Yanıt alınamadı.",locale);void logError("assistant.chat.ui",error,{provider:config.provider,model:config.model});
   }finally{send.disabled=false;}
 });
 $("#competitor-form").addEventListener("submit",async event=>{
@@ -578,12 +585,12 @@ $("#competitor-form").addEventListener("submit",async event=>{
     const answer=await requestAiProvider(config,[{role:"user",content:"Use web search to research publicly available sales and revenue for: "+companyNames}],{systemPrompt,webSearch:true});
     addAiMessage("assistant",answer);status.textContent=translate("status.competitorComplete",locale);
   }catch(error){
-    status.textContent=error.message;void logError("assistant.competitor.ui",error,{provider:provider.id,model:config.model});
+    status.textContent=localizeErrorText(error.message,locale);void logError("assistant.competitor.ui",error,{provider:provider.id,model:config.model});
   }finally{button.disabled=false;}
 });
 $("#ai-chart-suggest").addEventListener("click",async()=>{
   const status=$("#ai-chart-status"),requestText=$("#ai-chart-request").value.trim(),button=$("#ai-chart-suggest"),config=getAiConfigForSelected();
-  button.disabled=true;status.textContent="Grafik önerisi hazırlanıyor…";
+  button.disabled=true;status.textContent=localizeText("Grafik önerisi hazırlanıyor…",locale);
   try{
     if(!dataset)throw new Error("Önce veri dosyası ekleyin.");
     if(!requestText)throw new Error("Grafiğin nasıl görünmesini istediğinizi yazın.");
@@ -608,7 +615,7 @@ $("#ai-chart-suggest").addEventListener("click",async()=>{
     for(const [id,key] of [["#chart-open","openField"],["#chart-high","highField"],["#chart-low","lowField"],["#chart-close","closeField"]])$(id).value=suggestion[key];
     delete $("#save-chart").dataset.editId;$("#chart-error").textContent="";previewBuilder();
     status.textContent=usedLocalFallback?"LLM yanıtı okunamadı veya paylaşım izni kapalıydı. Yerel sütun eşleştirmesiyle öneri hazırlandı; ölçüyü kontrol edip kaydedin.":"Grafik önerisi hazır. Grupları ve formülleri düzenleyip grafiği kaydedebilirsiniz.";
-  }catch(error){status.textContent=error.name==="AbortError"?"AI isteği zaman aşımına uğradı.":error.message;void logError("assistant.chart-suggestion.ui",error,{provider:config.provider,model:config.model});}
+  }catch(error){status.textContent=error.name==="AbortError"?localizeText("AI isteği zaman aşımına uğradı.",locale):localizeErrorText(error.message,locale);void logError("assistant.chart-suggestion.ui",error,{provider:config.provider,model:config.model});}
   finally{button.disabled=false;}
 });
 
@@ -666,7 +673,7 @@ $("#preview-file").addEventListener("click",async()=>{
     $("#confirm-import").hidden=false;
       if(/\.(xlsx|pptx)$/.test(pendingFile.name.toLowerCase())){$("#ai-file-consent-wrap").hidden=false;$("#ai-normalize-file").hidden=false;}
     $("#import-status").textContent=`Önizleme: ${parsed.rows.length.toLocaleString("tr-TR")} kayıt, ${parsed.headers.length} sütun.`;
-  }catch(error){pendingParsed=null;$("#confirm-import").hidden=true;$("#import-status").textContent=error.message;}
+  }catch(error){pendingParsed=null;$("#confirm-import").hidden=true;$("#import-status").textContent=localizeErrorText(error.message,locale);}
 });
 $("#ai-normalize-file").addEventListener("click",async()=>{
   const button=$("#ai-normalize-file"),status=$("#import-status");
@@ -688,7 +695,7 @@ $("#ai-normalize-file").addEventListener("click",async()=>{
     const rows=result.rows.map(row=>Object.fromEntries(headers.map(header=>[header,row?.[header]??""])));
     pendingParsed={headers,rows};renderImportPreview(pendingParsed);$("#confirm-import").hidden=false;
     status.textContent=`AI dönüşümü tamamlandı: ${rows.length.toLocaleString(locale)} satır, ${headers.length} sütun. İçe aktarmadan önce önizlemeyi kontrol edin.`;
-  }catch(error){status.textContent=error.message;void logError("import.ai-normalize",error,{fileType:pendingFile?.name.split(".").at(-1)});}
+  }catch(error){status.textContent=localizeErrorText(error.message,locale);void logError("import.ai-normalize",error,{fileType:pendingFile?.name.split(".").at(-1)});}
   finally{button.disabled=false;}
 });
 $("#import-sheet").addEventListener("change",()=>{
@@ -707,7 +714,7 @@ $("#confirm-import").addEventListener("click",async()=>{
     await saveDataset(next);dataset=next;currentProfile=profileDataset(dataset);await prepareAutoInsights();updateDataUI();
     $("#import-status").textContent=`${dataset.rows.length.toLocaleString("tr-TR")} kayıt yerel olarak içe aktarıldı.`;
     $("#confirm-import").hidden=true;notify("Veri yerel olarak içe aktarıldı.");
-  }catch(error){$("#import-status").textContent=error.message;notify(error.message);}
+  }catch(error){$("#import-status").textContent=localizeErrorText(error.message,locale);notify(localizeErrorText(error.message,locale));}
 });
 
 $("#delete-dataset").addEventListener("click",async()=>{await removeDataset();dataset=null;currentProfile=[];autoInsights=null;updateDataUI();$("#preview-head").replaceChildren();$("#preview-body").replaceChildren();notify("Bu Chrome profilindeki yerel veri kopyası silindi.");});
@@ -731,7 +738,7 @@ $("#calculate-metric").addEventListener("click",()=>{
     const suffix=formula==="margin"?"%":"";
     output.textContent=`Sonuç: ${formatNumber(result)}${suffix} · Formül: ${formula}`;
     $("#analysis-error").textContent="";
-  }catch(error){$("#analysis-error").textContent=error.message;void logError("analysis.metric.ui",error,{formula,measure:$("#metric-measure").value});}
+  }catch(error){$("#analysis-error").textContent=localizeErrorText(error.message,locale);void logError("analysis.metric.ui",error,{formula,measure:$("#metric-measure").value});}
 });
 $("#compare-periods").addEventListener("click",()=>{
   try{
@@ -740,7 +747,7 @@ $("#compare-periods").addEventListener("click",()=>{
       current:{from:$("#current-from").value,to:$("#current-to").value},previous:{from:$("#previous-from").value,to:$("#previous-to").value}});
     $("#period-result").textContent=`Güncel: ${formatNumber(result.current)} · Önceki: ${formatNumber(result.previous)} · Fark: ${formatNumber(result.difference)} · Değişim: ${formatNumber(result.percentChange)}${result.percentChange===null?"":"%"}`;
     $("#analysis-error").textContent="";
-  }catch(error){$("#analysis-error").textContent=error.message;void logError("analysis.period.ui",error,{measure:$("#period-measure").value,aggregate:$("#period-aggregate").value});}
+  }catch(error){$("#analysis-error").textContent=localizeErrorText(error.message,locale);void logError("analysis.period.ui",error,{measure:$("#period-measure").value,aggregate:$("#period-aggregate").value});}
 });
 async function refreshErrorLogUI(query=""){
   const output=$("#error-log-status");
@@ -749,7 +756,7 @@ async function refreshErrorLogUI(query=""){
     const filtered=needle?entries.filter(entry=>JSON.stringify(entry).toLocaleLowerCase(locale).includes(needle)):entries;
     output.textContent=filtered.length?filtered.slice(-200).map(entry=>JSON.stringify(entry)).join("\n"):(entries.length?"Aramayla eşleşen kayıt yok.":translate("diagnostics.empty",locale));
   }
-  catch(error){output.textContent=error.message;void logError("diagnostics.read",error);}
+  catch(error){output.textContent=localizeErrorText(error.message,locale);void logError("diagnostics.read",error);}
 }
 $("#log-search").addEventListener("input",event=>{void refreshErrorLogUI(event.target.value);});
 $("#export-errors").addEventListener("click",async()=>{const entries=await getLogEntries();downloadFile("datacompass-local-logs.jsonl",entries.map(entry=>JSON.stringify(entry)).join("\n"),"application/x-ndjson;charset=utf-8");notify(translate("status.errorsDownloaded",locale));});
@@ -762,8 +769,8 @@ $("#save-chart").addEventListener("click",async()=>{
   const issue=chartRequirementsHint(schema);if(issue){error.textContent=issue;return;}
   try{aggregateChart(dataset,schema);
     const charts=await getCharts(),next=charts.filter(chart=>chart.chartId!==schema.chartId);next.push(schema);await setCharts(next);delete $("#save-chart").dataset.editId;await renderCharts();notify("Grafik şeması kaydedildi.");
-  }catch(reason){error.textContent=reason.message;void logError("chart.save.ui",reason,{chartId:schema.chartId,type:schema.type,dimensionFields:schema.dimensionFields});}
+  }catch(reason){error.textContent=localizeErrorText(reason.message,locale);void logError("chart.save.ui",reason,{chartId:schema.chartId,type:schema.type,dimensionFields:schema.dimensionFields});}
 });
 
-try{dataset=await loadDataset()??null;currentProfile=dataset?profileDataset(dataset):[];await prepareAutoInsights();updateDataUI();}catch(error){notify(`Yerel veritabanı açılamadı: ${error.message}`);void logError("dataset.startup",error);}
-setupAiAssistant().catch(error=>{$("#ai-connection-status").textContent=`AI ayarları açılamadı: ${error.message}`;});
+try{dataset=await loadDataset()??null;currentProfile=dataset?profileDataset(dataset):[];await prepareAutoInsights();updateDataUI();}catch(error){notify(localizeText("Yerel veritabanı açılamadı:",locale)+" "+localizeErrorText(error.message,locale));void logError("dataset.startup",error);}
+setupAiAssistant().catch(error=>{$("#ai-connection-status").textContent=localizeText("AI ayarları açılamadı:",locale)+" "+localizeErrorText(error.message,locale);});
