@@ -4,6 +4,12 @@ I’m building DataCompass BI Extension as a local-first business intelligence t
 
 The extension performs its supported data profiling and calculations on the device. AI features are optional and use an API key that each user supplies.
 
+## Demo
+
+![DataCompass BI demo poster (9:16)](code/assets/screenshots/demo-poster.jpg)
+
+The 29-second product demo is 1080 × 1920 (MP4). Video and production files are kept out of the source repository; a playable link will be added here when the video is published as a GitHub Release asset.
+
 ## Screenshots
 
 ### Dashboard

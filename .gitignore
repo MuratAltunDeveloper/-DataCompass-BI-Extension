@@ -21,6 +21,21 @@ video/
 *.pfx
 *.crx
 secrets/
+*.asc
+*.gpg
+*.jks
+*.keystore
+*.mobileprovision
+.npmrc
+.pypirc
+id_rsa*
+id_ed25519*
+credentials.json
+service-account*.json
+token.json
+*.sqlite
+*.sqlite3
+*.db
 
 # Local browser, test, and generated artifacts
 .playwright-mcp/
