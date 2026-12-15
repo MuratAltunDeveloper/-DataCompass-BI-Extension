@@ -6,9 +6,11 @@ The extension performs its supported data profiling and calculations on the devi
 
 ## Demo
 
-![DataCompass BI demo poster (9:16)](code/assets/screenshots/demo-poster.jpg)
+<a href="https://github.com/MuratAltunDeveloper/-DataCompass-BI-Extension/releases/download/datacompass-demo-v1/datacompass-demo-9x16.mp4">
+  <img src="code/assets/screenshots/demo-poster.jpg" alt="DataCompass BI demo poster (9:16)" width="360">
+</a>
 
-The 29-second product demo is 1080 × 1920 (MP4). Video and production files are kept out of the source repository; a playable link will be added here when the video is published as a GitHub Release asset.
+**[Watch the 29-second DataCompass BI demo (MP4)](https://github.com/MuratAltunDeveloper/-DataCompass-BI-Extension/releases/download/datacompass-demo-v1/datacompass-demo-9x16.mp4)** (1080 × 1920). The video is distributed as a GitHub Release asset; video and production files are kept out of the source repository.
 
 ## Screenshots
 
