@@ -2,6 +2,15 @@
 knowledge/
 **/knowledge/
 
+# Demo video production artifacts (large media; published via GitHub Releases, never committed)
+video/
+*.mp4
+*.mov
+*.avi
+*.webm
+*.wav
+*.mp3
+
 # Credentials, signing material, and local configuration
 .env
 .env.*
